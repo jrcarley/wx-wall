@@ -1,0 +1,37 @@
+# Weather wall
+
+Wall display: radar loop, ASOS + mesonet obs, traffic, and MARC trains with a delay banner.
+
+## Files
+- `index.html` — the whole display. Settings are in `CONFIG` at the top of the script.
+- `marc.json` — Kensington departures. The GitHub Action rebuilds it weekly.
+- `vendor/` — local copies of Leaflet 1.9.4 and protobufjs 7.6.6 (no CDN scripts).
+- `tools/serve.py` — local demo server: serves only the page's files and relays the MARC feeds.
+- `tools/build_marc.py` — builds `marc.json` from MDOT MTA's MARC GTFS (standard library only).
+- `tools/marc-proxy.js` — Cloudflare Worker that adds CORS headers to the MARC realtime feeds.
+- `.github/workflows/marc.yml` — weekly schedule refresh. Run it once by hand after the first push.
+
+## Demo on a Mac
+    cd wx-wall
+    python3 tools/build_marc.py --station Kensington   # once, makes marc.json
+    python3 tools/serve.py                               # serves the page + relays MARC feeds
+Open http://localhost:8000/?marc=http://localhost:8000/proxy&tt=TOMTOM_KEY&carto=CARTO_KEY
+(keys only needed the first time; both optional). TomTom = traffic layer. CARTO = dark basemap (free key, no account:
+carto.com/basemaps/apikey); without it the page falls back to a dimmed OpenStreetMap. Full screen: Ctrl+Cmd+F in Chrome.
+Tablet-sized preview: DevTools > device toolbar, e.g. 1280x800.
+
+## Observations
+- ASOS/AWOS (MD, VA, DC and neighbors) and the Mesonet layer (Maryland RWIS road-weather + RAWS/DCP sites) all come
+  from Iowa Environmental Mesonet, no key needed.
+
+## Kiosk URL
+    https://<you>.github.io/<repo>/?tt=TOMTOM_KEY&carto=CARTO_KEY&marc=https://<worker>.workers.dev
+
+Options: `&view=regional`, `&mode=dad`. Keys are saved in the tablet's browser storage after the first load.
+
+## MARC
+- The page's Content-Security-Policy only allows a MARC proxy on `*.workers.dev` or localhost. If you put the Worker on a custom domain, add it to `connect-src` in the `<meta http-equiv="Content-Security-Policy">` tag.
+- Watched lines: `MARC_WATCH_LINES` (default Brunswick). The banner shows active MTA alerts for those lines, plus trains
+  leaving within `MARC_LOOKAHEAD_MIN` that are at least `MARC_DELAY_MIN` late or canceled.
+  Tap the banner to snooze it; a new problem brings it back.
+- More stations: add `--station "Union Station"` (or any other) in `marc.yml`.

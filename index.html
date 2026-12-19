@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Weather wall</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://mesonet.agron.iastate.edu https://mdotmta-gtfs-rt.s3.amazonaws.com https://feeds.mta.maryland.gov https://opengeo.ncep.noaa.gov https://api.weather.gov https://*.workers.dev http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<script>
+/* kiosk watchdog: runs even if everything below fails to load */
+function safeReload() {   // only reload when the page is reachable, else retry in a minute
+  fetch(location.pathname, { method: 'HEAD', cache: 'no-store' })
+    .then(function (r) { if (r.ok) location.reload(); else setTimeout(safeReload, 60e3); },
+          function () { setTimeout(safeReload, 60e3); });
+}
+setTimeout(safeReload, 6 * 3600e3);
+addEventListener('load', function () { if (!window.L) setTimeout(safeReload, 60e3); });
+addEventListener('offline', function () { addEventListener('online', function () { setTimeout(safeReload, 5e3); }, { once: true }); });
+</script>
+<link rel="stylesheet" href="vendor/leaflet-1.9.4.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;800;900&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b1220;--panel:rgba(11,18,32,.86);--ink:#eef3ff;--dim:#9fb0cc;--accent:#ffd54f;--line:rgba(255,255,255,.12)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:600 16px/1.35 Nunito,system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
+#map{position:absolute;inset:0;background:#0b1220}
+button{font:inherit;color:var(--ink);background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:14px;min-height:48px;padding:0 16px;cursor:pointer}
+button.on{background:var(--accent);color:#1a1a1a;border-color:var(--accent)}
+button:focus-visible{outline:3px solid #fff}
+#top{position:absolute;top:12px;left:12px;right:336px;z-index:1001;display:flex;flex-direction:column;align-items:flex-start;gap:8px;pointer-events:none}
+#top>*{pointer-events:auto}
+#bar{align-self:stretch;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grp{display:flex;gap:4px;background:var(--panel);padding:4px;border-radius:18px}
+.op{display:flex;align-items:center;gap:6px;padding:0 10px;min-height:48px;border-radius:14px;background:rgba(255,255,255,.08);border:1px solid var(--line);font-size:14px;color:var(--dim)}
+.op input{width:110px;height:44px;accent-color:var(--accent);margin:0}
+.op span{min-width:34px;text-align:right}
+#clock{margin-left:auto;background:var(--panel);padding:6px 14px;border-radius:16px;font-weight:900;font-size:26px}
+#panel{position:absolute;top:12px;right:12px;bottom:12px;width:312px;background:var(--panel);border-radius:22px;padding:18px;z-index:1000;display:flex;flex-direction:column;gap:14px;overflow:hidden}
+#temp{font-size:84px;font-weight:900;line-height:.95;color:#ff8a80}   /* same red as station-plot temps */
+.lbl{color:var(--dim);font-size:14px}
+#sky{font-size:22px;font-weight:800}
+#wind{font-size:18px}
+#wear{display:flex;flex-wrap:wrap;gap:8px}
+.chip{background:rgba(255,255,255,.08);border-radius:14px;padding:6px 10px;font-size:17px}
+.chip b{font-size:26px;vertical-align:middle;margin-right:4px}
+.hi{color:#ff8a80;font-weight:900}.lo{color:#82b1ff;font-weight:900}
+#fcRows .r{display:grid;grid-template-columns:4.2em minmax(0,1fr) auto;gap:8px;align-items:baseline;padding:4px 0;border-top:1px solid var(--line);font-size:15px}
+#fcRows .d{font-weight:900}
+#fcRows .s{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.25}
+#fcRows .pop{color:#7fdcff;font-weight:900;margin-right:5px}
+#word{border-top:1px solid var(--line);padding-top:12px}
+#word h3{margin:2px 0 4px;font-size:22px;color:var(--accent)}
+#word p{margin:0;font-size:16px}
+#legend{margin-top:auto}
+.ramp{height:12px;border-radius:6px;background:linear-gradient(90deg,#04e9e7,#019ff4,#02fd02,#01c501,#fdf802,#fd9500,#fd0000,#bc0000,#f800fd)}
+.ramp.vel{background:linear-gradient(90deg,#00ff00,#008a00,#0a3a0a,#666,#3a0a0a,#8a0000,#ff0000)}
+.ramp+div{display:flex;justify-content:space-between;color:var(--dim);font-size:13px}
+#status{color:var(--dim);font-size:12px}
+#frame{background:var(--panel);padding:6px 12px;border-radius:12px;font-weight:800}
+.stn{pointer-events:auto}
+.kid{display:flex;align-items:center;gap:3px;border-radius:16px;padding:2px 8px 2px 6px;font-weight:900;font-size:20px;color:#111;box-shadow:0 2px 6px rgba(0,0,0,.5);white-space:nowrap}
+.kid.m{font-size:15px;padding:1px 6px;border-radius:12px;opacity:.92}
+.kid svg{flex:none}
+.leaflet-popup-content-wrapper{background:#16213a;color:var(--ink);border-radius:16px;font:600 17px/1.35 Nunito,sans-serif}
+.leaflet-popup-tip{background:#16213a}
+.leaflet-popup-content b{color:var(--accent)}
+.leaflet-control-attribution{background:rgba(0,0,0,.5)!important;color:#aaa!important;font-size:10px}
+.leaflet-control-attribution a{color:#ccc!important}
+.osm-dim{filter:invert(1) hue-rotate(180deg) brightness(.8) contrast(.9)}
+.homepin{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 0 0 4px rgba(255,213,79,.35)}
+#banner{align-self:stretch;display:none;align-items:center;gap:12px;background:#c62828;color:#fff;border-radius:16px;padding:10px 16px;font-weight:900;font-size:20px;box-shadow:0 4px 16px rgba(0,0,0,.5);overflow:hidden;cursor:pointer}
+#banner.show{display:flex}
+#banner .tag{flex:none;background:#fff;color:#c62828;border-radius:10px;padding:2px 10px;font-size:16px}
+#banner .msg{flex:1;white-space:nowrap;overflow:hidden}
+#banner .msg span{display:inline-block;padding-left:100%;animation:crawl 28s linear infinite}
+@keyframes crawl{to{transform:translateX(-100%)}}
+#trains{position:absolute;left:12px;bottom:28px;z-index:1000;background:var(--panel);border-radius:18px;padding:12px 14px;width:min(460px,calc(100% - 360px));display:none}
+#trains.show{display:block}
+#trains h4{margin:0 0 6px;font-size:17px;display:flex;justify-content:space-between;gap:8px}
+#trains h4 small{color:var(--dim);font-size:12px;font-weight:600}
+#trains .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#trains .dir{color:var(--dim);font-size:13px;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#trains .row{display:flex;align-items:center;gap:8px;font-size:17px;padding:2px 0}
+#trains .row .t{font-weight:900;min-width:64px}
+#trains .row .n{color:var(--dim);font-size:13px}
+.st{margin-left:auto;border-radius:8px;padding:0 7px;font-size:13px;font-weight:900;color:#111;background:#9e9e9e}
+.st.ok{background:#66bb6a}.st.late{background:#ffb300}.st.bad{background:#ef5350;color:#fff}
+#frame:empty{display:none}
+@media (max-width:820px),(orientation:portrait){
+ #trains{bottom:244px;width:calc(100% - 24px)}
+ #top{right:12px}
+ #panel{top:auto;left:12px;width:auto;height:220px;flex-direction:row;flex-wrap:wrap;align-content:flex-start}
+ #word,#legend,#fc{display:none}
+ #temp{font-size:64px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div id="top">
+<div id="bar">
+  <div class="grp"><button id="vLocal">Near home</button><button id="vRegional">Big map</button></div>
+  <div class="grp"><button id="mKid">Kid</button><button id="mDad">Dad</button></div>
+  <div class="grp"><button id="tRadar">Radar</button><label class="op" title="Radar opacity"><input id="rOp" type="range" min="10" max="100" step="5" aria-label="Radar opacity"><span id="rOpV"></span></label><button id="tVel" title="0.5° radial velocity (zoom in near home)">Velocity</button><button id="tLoop">Loop</button><button id="tTraffic">Traffic</button><button id="tMeso">Mesonet</button></div>
+  <div id="clock">--:--</div>
+</div>
+
+<div id="banner" role="alert"><span class="tag">MARC</span><div class="msg"><span></span></div></div>
+<div id="frame"></div>
+</div>
+
+<div id="panel">
+  <div>
+    <div class="lbl" id="homeLbl">Outside right now</div>
+    <div id="temp">--°</div>
+    <div class="lbl" id="feels"></div>
+  </div>
+  <div id="sky">Loading…</div>
+  <div id="wind"></div>
+  <div>
+    <div class="lbl">What to wear</div>
+    <div id="wear"></div>
+  </div>
+  <div id="fc">
+    <div class="lbl">Forecast · National Weather Service</div>
+    <div id="fcRows"><div class="lbl">Loading…</div></div>
+  </div>
+  <div id="word"><div class="lbl">Weather word of the day</div><h3></h3><p></p></div>
+  <div id="legend">
+    <div class="lbl" id="legLbl">Radar colors</div>
+    <div class="ramp" id="legRamp"></div>
+    <div id="legTxt"><span>sprinkles</span><span>rain</span><span>heavy</span><span>storms</span></div>
+    <div id="status" style="margin-top:8px"></div>
+  </div>
+</div>
+
+<div id="trains">
+  <h4><span id="trainsTitle">MARC</span><small id="trainsNote"></small></h4>
+  <div class="cols" id="trainsCols"></div>
+</div>
+
+<script src="vendor/leaflet-1.9.4.js"></script>
+<script src="vendor/protobuf-7.6.6.min.js"></script>
+<script>
+{
+/* ================= CONFIG — edit these ================= */
+const CONFIG = {
+  HOME: { lat: 39.0257, lon: -77.0764, name: 'Kensington' },
+  LOCAL_ZOOM: 11,
+  REGIONAL: { center: [38.9, -77.4], zoom: 7 },
+  // Keys can also be passed in the kiosk URL: ?tt=KEY&carto=KEY (kept out of the repo)
+  TOMTOM_KEY: '',
+  CARTO_KEY: '',                          // free basemap key: carto.com/basemaps/apikey (or ?carto=KEY)
+  // keyless mesonet: Maryland road-weather (RWIS) + RAWS/DCP sites via IEM (VA_RWIS has no current data)
+  IEM_MESO_NETWORKS: ['MD_RWIS', 'MD_DCP'],
+  IEM_NETWORKS: ['MD_ASOS', 'VA_ASOS', 'DC_ASOS', 'PA_ASOS', 'DE_ASOS', 'WV_ASOS', 'NJ_ASOS'],
+  OBS_MAX_AGE_MIN: 90,
+  REFRESH_MIN: 5,
+  FORECAST_REFRESH_MIN: 30,               // NWS forecast (api.weather.gov), 3 days in the side panel
+  TRAFFIC_REFRESH_MIN: 10,               // TomTom free tier is 200K tiles/month; 10 min keeps a 24/7 wall under it
+  IDLE_RETURN_MIN: 3,                     // snap back to local view after this long untouched
+  LOOP_MS: 500,
+  RADAR_OPACITY: 0.65,
+  // single-site super-res radar for the close-in view (IEM RIDGE imagery); mosaic below MIN_ZOOM
+  SITE_RADAR: { SITE: 'LWX', PRODUCT: 'N0B', MIN_ZOOM: 9, LOOP_MIN: 60 },
+  // 0.5 deg super-res base radial velocity from NWS's radar GeoServer (WMS, same site)
+  VELOCITY: { WMS: 'https://opengeo.ncep.noaa.gov/geoserver', FRAMES: 6 },
+  // ---- MARC ----
+  MARC_SCHEDULE: 'marc.json',            // built weekly by tools/build_marc.py (GitHub Action)
+  MARC_PROXY: '',                         // e.g. 'https://marc-proxy.you.workers.dev' (or ?marc=URL); blank = try MTA feeds directly
+                                          // NOTE: a proxy host other than *.workers.dev / localhost must be added to connect-src in the CSP <meta> above
+  MARC_WATCH_LINES: ['Brunswick'],        // banner fires for these lines (matched against route names)
+  MARC_DELAY_MIN: 5,                      // minutes late before a train counts as delayed
+  MARC_LOOKAHEAD_MIN: 120,                // only flag delays for trains leaving within this window
+  MARC_ROWS: 3,                           // departures shown per direction
+  MARC_REFRESH_SEC: 60,
+  BANNER_SNOOZE_MIN: 30                   // tapping the banner hides it this long (new problems re-show it)
+};
+const MARC_FEEDS = {
+  tu: 'https://mdotmta-gtfs-rt.s3.amazonaws.com/MARC+RT/marc-tu.pb',
+  alerts: 'https://feeds.mta.maryland.gov/alerts.pb'
+};
+/* ======================================================= */
+
+const qs = new URLSearchParams(location.search);
+const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
+for (const [p, k] of [['tt', 'TOMTOM_KEY'], ['marc', 'MARC_PROXY'], ['carto', 'CARTO_KEY']]) {
+  const v = qs.get(p); if (v) store('wx_' + p, v);
+  CONFIG[k] = CONFIG[k] || store('wx_' + p) || '';
+}
+
+try { localStorage.removeItem('wx_syn'); } catch (e) {}   // retired Synoptic token from older builds
+if (['syn', 'tt', 'marc', 'carto'].some(p => qs.has(p))) {
+  const keep = new URLSearchParams(); for (const p of ['view', 'mode']) if (qs.get(p)) keep.set(p, qs.get(p));
+  try { history.replaceState(null, '', location.pathname + (keep.toString() ? '?' + keep : '')); } catch (e) {}
+}
+
+const state = {
+  view: qs.get('view') === 'regional' ? 'regional' : 'local',
+  mode: qs.get('mode') === 'dad' ? 'dad' : 'kid',
+  radar: true, loop: true, traffic: !!CONFIG.TOMTOM_KEY, meso: true,
+  asos: [], mesonet: [], errors: {},
+  velocity: false,
+  radarOpacity: Math.min(1, Math.max(0.1, parseFloat(store('wx_rop')) || CONFIG.RADAR_OPACITY))
+};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
+
+/* ---------- map + panes ---------- */
+const map = L.map('map', { zoomControl: false, attributionControl: true, preferCanvas: false })
+  .setView([CONFIG.HOME.lat, CONFIG.HOME.lon], CONFIG.LOCAL_ZOOM);
+map.createPane('radar').style.zIndex = 350;
+map.createPane('traffic').style.zIndex = 360;
+map.createPane('labels').style.zIndex = 450; map.getPane('labels').style.pointerEvents = 'none';
+
+const carto = '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/attributions">CARTO</a>';
+if (CONFIG.CARTO_KEY) {
+  const k = encodeURIComponent(CONFIG.CARTO_KEY);
+  L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/dark_nolabels/{z}/{x}/{y}{r}.png?key=${k}`, { attribution: carto, maxZoom: 18 }).addTo(map);
+  L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/dark_only_labels/{z}/{x}/{y}{r}.png?key=${k}`, { pane: 'labels', maxZoom: 18 }).addTo(map);
+} else {
+  // no CARTO key yet: OpenStreetMap's standard tiles, dimmed so radar still pops
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors', maxZoom: 19, className: 'osm-dim'
+  }).addTo(map);
+}
+L.marker([CONFIG.HOME.lat, CONFIG.HOME.lon], { icon: L.divIcon({ className: '', html: '<div class="homepin"></div>', iconSize: [18, 18] }), zIndexOffset: 1000, interactive: false }).addTo(map);
+
+/* ---------- radar: IEM NEXRAD mosaic (regional) + single-site super-res N0B (near home) ---------- */
+const TILE = 'https://mesonet.agron.iastate.edu';
+const OFFSETS = [50, 45, 40, 35, 30, 25, 20, 15, 10, 5, 0];
+const bucket = () => Math.floor(Date.now() / 300000);
+const mosaicUrl = (off, b) => {
+  const name = off === 0 ? 'nexrad-n0q-900913' : `nexrad-n0q-900913-m${String(off).padStart(2, '0')}m`;
+  return `${TILE}/cache/tile.py/1.0.0/${name}/{z}/{x}/{y}.png?v=${b}`;
+};
+const radarLayer = (url, attribution) => L.tileLayer(url, { pane: 'radar', opacity: 0, maxNativeZoom: 12, maxZoom: 18, attribution });
+const MOSAIC_ATTR = 'Radar: <a href="https://mesonet.agron.iastate.edu/">IEM</a> NEXRAD mosaic';
+const sets = {
+  mosaic: OFFSETS.map(off => ({ layer: radarLayer(mosaicUrl(off, bucket()), off === 0 ? MOSAIC_ATTR : ''), label: off === 0 ? 'now' : `${off} min ago`, off })),
+  site: []   // filled from IEM's scan list: [{ts, layer, label}]
+};
+let siteKind = '', active = 'mosaic', fi = OFFSETS.length - 1, loopTimer = null, hold = 0;
+const useSite = () => sets.site.length > 0 && map.getZoom() >= CONFIG.SITE_RADAR.MIN_ZOOM;
+const ago = ts => { const m = Math.round((Date.now() - Date.parse(ts)) / 60000); return m <= 1 ? 'now' : `${m} min ago`; };
+
+function legend(vel) {
+  $('legRamp').classList.toggle('vel', vel);
+  $('legLbl').textContent = vel ? 'Wind seen by the radar' : 'Radar colors';
+  $('legTxt').innerHTML = vel ? '<span>toward radar</span><span>away from radar</span>'
+                              : '<span>sprinkles</span><span>rain</span><span>heavy</span><span>storms</span>';
+}
+function showFrame(i) {
+  const fr = sets[active];
+  fr.forEach((f, j) => f.layer.setOpacity(state.radar && j === i ? state.radarOpacity : 0));
+  if (!state.radar || !fr[i]) { $('frame').textContent = ''; return; }
+  const vel = active === 'site' && siteKind === 'vel';
+  const src = active === 'site' ? `${CONFIG.SITE_RADAR.SITE} ${vel ? '0.5° velocity' : 'super-res'}` : 'mosaic';
+  $('frame').textContent = `Radar (${src}): ${active === 'site' ? (fr[i].ts ? ago(fr[i].ts) : 'latest') : fr[i].label}`;
+  legend(vel);
+}
+function setRadar() {
+  const want = useSite() ? 'site' : 'mosaic';
+  if (want !== active) fi = sets[want].length - 1;
+  active = want;
+  for (const [name, fr] of Object.entries(sets))
+    fr.forEach(f => (state.radar && name === active) ? f.layer.addTo(map) : map.removeLayer(f.layer));
+  clearInterval(loopTimer); loopTimer = null;
+  const n = sets[active].length;
+  if (state.radar && state.loop && n > 1) {
+    loopTimer = setInterval(() => {
+      if (fi === n - 1 && hold++ < 4) return;   // linger on the latest frame
+      hold = 0; fi = (fi + 1) % n; showFrame(fi);
+    }, CONFIG.LOOP_MS);
+  } else fi = n - 1;
+  if (fi > n - 1 || fi < 0) fi = n - 1;
+  showFrame(fi);
+}
+async function loadSiteScans() {
+  const { SITE, PRODUCT, LOOP_MIN } = CONFIG.SITE_RADAR;
+  const iso = d => d.toISOString().slice(0, 16) + 'Z';
+  const end = new Date(), start = new Date(end - (LOOP_MIN + 10) * 60000);
+  const j = await getJSON(`${TILE}/json/radar.py?` + new URLSearchParams({ operation: 'list', radar: SITE, product: PRODUCT, start: iso(start), end: iso(end) }));
+  const scans = (j && Array.isArray(j.scans) ? j.scans : [])
+    .map(s => s && s.ts).filter(ts => typeof ts === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/.test(ts))
+    .filter(ts => Date.now() - Date.parse(ts) <= LOOP_MIN * 60000).slice(-12);
+  if (!scans.length) throw new Error('no recent scans');
+  const keep = new Map(siteKind === 'refl' ? sets.site.map(f => [f.ts, f]) : []);
+  const next = scans.map(ts => keep.get(ts) || {
+    ts, layer: radarLayer(`${TILE}/c/tile.py/1.0.0/ridge::${SITE}-${PRODUCT}-${ts.replace(/\D/g, '')}/{z}/{x}/{y}.png`,
+      `Radar: <a href="https://mesonet.agron.iastate.edu/">IEM</a> ${SITE} ${PRODUCT}`)
+  });
+  for (const f of sets.site) if (!next.includes(f)) map.removeLayer(f.layer);
+  sets.site = next; siteKind = 'refl';
+}
+async function loadVelScans() {
+  const site = 'k' + CONFIG.SITE_RADAR.SITE.toLowerCase(), lyr = `${site}_sr_bvel`, base = CONFIG.VELOCITY.WMS;
+  const mk = ts => ({ ts, layer: L.tileLayer.wms(`${base}/${site}/ows`, Object.assign({
+    layers: lyr, styles: '', format: 'image/png', transparent: true, version: '1.3.0', tileSize: 512,
+    pane: 'radar', opacity: 0, maxZoom: 18, attribution: `Velocity: NWS ${CONFIG.SITE_RADAR.SITE}`
+  }, ts ? { time: ts } : {})) });
+  let times = [];
+  try {   // scan times for the loop; if the server won't share them, show the latest scan only
+    const r = await fetch(`${base}/${site}/${lyr}/ows?service=wms&version=1.3.0&request=GetCapabilities`, { cache: 'no-store' });
+    const xml = new DOMParser().parseFromString(await r.text(), 'text/xml');
+    const dim = [...xml.getElementsByTagName('Dimension')].find(d => d.getAttribute('name') === 'time');
+    times = (dim ? dim.textContent : '').split(',').map(t => t.trim())
+      .filter(t => /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(t) && Date.now() - Date.parse(t) <= CONFIG.SITE_RADAR.LOOP_MIN * 60000)
+      .slice(-CONFIG.VELOCITY.FRAMES);
+  } catch (e) { times = []; }
+  const keep = new Map(siteKind === 'vel' ? sets.site.map(f => [f.ts, f]) : []);
+  const next = times.length ? times.map(t => keep.get(t) || mk(t)) : [keep.get(null) || mk(null)];
+  for (const f of sets.site) if (!next.includes(f)) map.removeLayer(f.layer);
+  sets.site = next; siteKind = 'vel';
+}
+async function refreshRadar() {
+  const b = bucket();
+  sets.mosaic.forEach(f => f.layer.setUrl(mosaicUrl(f.off, b)));
+  try { await (state.velocity ? loadVelScans() : loadSiteScans()); state.errors[CONFIG.SITE_RADAR.SITE + ' radar'] = false; }
+  catch (e) { sets.site.forEach(f => map.removeLayer(f.layer)); sets.site = []; state.errors[CONFIG.SITE_RADAR.SITE + ' radar'] = true; }
+  setRadar();
+}
+map.on('zoomend', () => { syncButtons(); if ((useSite() ? 'site' : 'mosaic') !== active) setRadar(); });
+
+/* ---------- traffic (TomTom Orbis raster flow) ---------- */
+let trafficLayer = null;
+function setTraffic() {
+  if (!CONFIG.TOMTOM_KEY) { $('tTraffic').disabled = true; $('tTraffic').title = 'Add a TomTom key'; return; }
+  if (!trafficLayer) trafficLayer = L.tileLayer(
+    `https://api.tomtom.com/maps/orbis/traffic/flow/raster/tile/{z}/{x}/{y}?apiVersion=2&style=dark&key=${encodeURIComponent(CONFIG.TOMTOM_KEY)}&t={t}`,
+    { pane: 'traffic', opacity: 0.85, maxZoom: 18, t: bucket(), attribution: 'Traffic &copy; TomTom' });
+  state.traffic ? trafficLayer.addTo(map) : map.removeLayer(trafficLayer);
+}
+function refreshTraffic() { if (trafficLayer) { trafficLayer.options.t = bucket(); trafficLayer.redraw(); } }
+
+/* ---------- observations ---------- */
+const COVER = { SKC: 0, CLR: 0, NCD: 0, NSC: 0, FEW: 1, SCT: 2, BKN: 3, OVC: 4 };
+async function getJSON(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(r.status); return r.json(); }
+
+async function loadIem(networks, src) {
+  const reqs = networks.map(n => getJSON(`https://mesonet.agron.iastate.edu/api/1/currents.json?network=${n}&minutes=${CONFIG.OBS_MAX_AGE_MIN}`));
+  const res = await Promise.allSettled(reqs);
+  const out = [];
+  for (const r of res) {
+    if (r.status !== 'fulfilled') continue;
+    const rows = Array.isArray(r.value) ? r.value : (r.value.data || []);
+    for (const d of rows || []) {
+      if (!d || typeof d !== 'object') continue;
+      const lat = num(d.lat), lon = num(d.lon);
+      if (lat == null || lon == null) continue;
+      let sky = null;
+      for (const k of ['skyc1', 'skyc2', 'skyc3', 'skyc4']) if (Object.hasOwn(COVER, d[k] || '')) sky = Math.max(sky ?? 0, COVER[d[k]]);
+      out.push({ src, id: d.station, name: d.name, lat, lon, t: num(d.tmpf), td: num(d.dwpf),
+        dir: num(d.drct), kt: num(d.sknt), gust: num(d.gust), sky,
+        wx: Array.isArray(d.wxcodes) ? d.wxcodes.join(' ') : (d.wxcodes || ''), time: d.utc_valid });
+    }
+  }
+  return out;
+}
+async function loadAsos() {
+  const out = await loadIem(CONFIG.IEM_NETWORKS, 'asos');
+  if (!out.length) throw new Error('IEM returned no observations');
+  state.asos = out; state.asosAt = Date.now();
+}
+async function loadIemMeso() {
+  // many RWIS rows carry no air temperature (pavement-only sensors): keep the ones that do
+  const out = (await loadIem(CONFIG.IEM_MESO_NETWORKS, 'meso')).filter(s => s.t != null && s.t > -60 && s.t < 130);
+  if (!out.length) throw new Error('no mesonet observations');
+  state.mesonet = out; state.iemMesoAt = Date.now();
+}
+
+
+/* ---------- drawing ---------- */
+const STOPS = [[-10, [123, 63, 228]], [10, [61, 90, 254]], [32, [41, 182, 246]], [50, [38, 198, 166]], [65, [156, 204, 101]], [75, [255, 213, 79]], [85, [255, 152, 0]], [95, [244, 67, 54]], [110, [183, 28, 28]]];
+function tempColor(f) {
+  if (f <= STOPS[0][0]) return `rgb(${STOPS[0][1]})`;
+  for (let i = 1; i < STOPS.length; i++) if (f <= STOPS[i][0]) {
+    const [a, ca] = STOPS[i - 1], [b, cb] = STOPS[i], k = (f - a) / (b - a);
+    return `rgb(${ca.map((c, j) => Math.round(c + (cb[j] - c) * k))})`;
+  }
+  return `rgb(${STOPS[STOPS.length - 1][1]})`;
+}
+
+function barb(cx, cy, dir, kt) {
+  if (kt == null || dir == null) return '';
+  if (kt < 3) return `<circle cx="${cx}" cy="${cy}" r="8" fill="none" stroke="#fff" stroke-width="1.5"/>`;
+  const th = dir * Math.PI / 180, ux = Math.sin(th), uy = -Math.cos(th), px = Math.cos(th), py = Math.sin(th);
+  const P = (d, s = 0) => [cx + ux * d + px * s, cy + uy * d + py * s].map(v => v.toFixed(1)).join(',');
+  const L0 = 6, L = 30;
+  let s = `<path d="M${P(L0)}L${P(L)}" stroke="#fff" stroke-width="1.8" fill="none"/>`;
+  let r = Math.round(kt / 5) * 5, pos = L;
+  const n50 = Math.floor(r / 50); r -= n50 * 50;
+  const n10 = Math.floor(r / 10); r -= n10 * 10;
+  const n5 = r >= 5 ? 1 : 0;
+  for (let i = 0; i < n50; i++) { s += `<path d="M${P(pos)}L${P(pos - 2, 11)}L${P(pos - 6)}Z" fill="#fff"/>`; pos -= 8; }
+  for (let i = 0; i < n10; i++) { s += `<path d="M${P(pos)}L${P(pos + 4, 11)}" stroke="#fff" stroke-width="1.8"/>`; pos -= 4; }
+  if (n5) { if (!n50 && !n10) pos -= 4; s += `<path d="M${P(pos)}L${P(pos + 2, 6)}" stroke="#fff" stroke-width="1.8"/>`; }
+  return s;
+}
+function skyGlyph(cx, cy, n, meso) {
+  if (meso) return `<rect x="${cx - 3.5}" y="${cy - 3.5}" width="7" height="7" transform="rotate(45 ${cx} ${cy})" fill="#7fdcff"/>`;
+  const r = 5.5;
+  let s = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#0b1220" stroke="#fff" stroke-width="1.5"/>`;
+  if (n == null) return s;
+  if (n >= 4) return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#fff"/>`;
+  if (n > 0) {
+    const a = n / 4 * 2 * Math.PI, x = cx + r * Math.sin(a), y = cy - r * Math.cos(a);
+    s += `<path d="M${cx},${cy}L${cx},${cy - r}A${r},${r} 0 ${n > 2 ? 1 : 0} 1 ${x.toFixed(1)},${y.toFixed(1)}Z" fill="#fff"/>`;
+  }
+  return s;
+}
+function dadIcon(s) {
+  const c = 40, meso = s.src === 'meso', fs = meso ? 12 : 15;
+  const t = s.t == null ? '' : `<text x="${c - 8}" y="${c - 5}" text-anchor="end" fill="#ff8a80" font-size="${fs}" font-weight="900" paint-order="stroke" stroke="#000" stroke-width="3">${Math.round(s.t)}</text>`;
+  const d = s.td == null ? '' : `<text x="${c - 8}" y="${c + 15}" text-anchor="end" fill="#69f0ae" font-size="${fs}" font-weight="900" paint-order="stroke" stroke="#000" stroke-width="3">${Math.round(s.td)}</text>`;
+  const svg = `<svg width="80" height="80" viewBox="0 0 80 80" style="overflow:visible">${barb(c, c, s.dir, s.kt)}${skyGlyph(c, c, s.sky, meso)}${t}${d}</svg>`;
+  return L.divIcon({ className: 'stn', html: svg, iconSize: [80, 80], iconAnchor: [40, 40] });
+}
+function kidIcon(s) {
+  const meso = s.src === 'meso';
+  const arrow = (s.kt != null && s.kt >= 3 && s.dir != null)
+    ? `<svg width="16" height="16" viewBox="0 0 16 16" style="transform:rotate(${(s.dir + 180) % 360}deg)"><path d="M8 1L13 11H9.5V15H6.5V11H3Z" fill="#111"/></svg>` : '';
+  const html = `<div class="kid${meso ? ' m' : ''}" style="background:${tempColor(s.t)}">${Math.round(s.t)}°${arrow}</div>`;
+  return L.divIcon({ className: 'stn', html, iconSize: null, iconAnchor: meso ? [22, 12] : [28, 16] });
+}
+
+/* ---------- kid-language helpers ---------- */
+const mph = kt => kt == null ? null : kt * 1.15078;
+function windWords(kt) {
+  const m = mph(kt);
+  if (m == null) return '';
+  if (m < 4) return 'The air is calm';
+  if (m < 13) return `A little breezy (${Math.round(m)} mph)`;
+  if (m < 25) return `Windy! (${Math.round(m)} mph)`;
+  return `Very windy, hold onto your hat! (${Math.round(m)} mph)`;
+}
+function sunUp(d = new Date()) {          // approximate solar elevation at HOME > 0
+  const rad = Math.PI / 180, doy = (d - new Date(d.getFullYear(), 0, 0)) / 864e5;
+  const decl = -23.44 * Math.cos(2 * Math.PI / 365 * (doy + 10));
+  const utcH = d.getUTCHours() + d.getUTCMinutes() / 60;
+  const ha = (utcH + CONFIG.HOME.lon / 15 - 12) * 15;
+  const el = Math.asin(Math.sin(CONFIG.HOME.lat * rad) * Math.sin(decl * rad) + Math.cos(CONFIG.HOME.lat * rad) * Math.cos(decl * rad) * Math.cos(ha * rad)) / rad;
+  return el > -0.8;
+}
+function skyWords(sky, wx) {
+  const day = sunUp();
+  if (/TS/.test(wx)) return 'Thunderstorm! Stay inside';
+  if (/SN|SG|PL/.test(wx)) return 'It is snowing!';
+  if (/FZRA|FZDZ/.test(wx)) return 'Freezing rain, icy!';
+  if (/RA|DZ|SH/.test(wx)) return 'It is raining';
+  if (/FG|BR/.test(wx)) return 'Foggy and misty';
+  if (sky == null) return day ? 'Look outside!' : 'Nighttime';
+  return [day ? 'Sunny and clear' : 'Clear, look for stars', 'A few clouds', 'Some clouds', 'Mostly cloudy', 'Cloudy and gray'][sky];
+}
+function feelsLike(t, kt) {
+  const v = mph(kt) || 0;
+  if (t <= 50 && v > 3) return 35.74 + 0.6215 * t - 35.75 * v ** 0.16 + 0.4275 * t * v ** 0.16;
+  return t;
+}
+function wearList(t, wx) {
+  const w = [];
+  if (t < 25) w.push(['🧥', 'Big coat'], ['🧤', 'Mittens'], ['🧣', 'Scarf'], ['🧢', 'Warm hat']);
+  else if (t < 40) w.push(['🧥', 'Coat'], ['🧤', 'Gloves'], ['🧢', 'Hat']);
+  else if (t < 55) w.push(['🧥', 'Jacket']);
+  else if (t < 68) w.push(['👕', 'Long sleeves']);
+  else if (t < 82) w.push(['👕', 'T-shirt']);
+  else w.push(['🩳', 'Shorts'], ['💧', 'Drink water']);
+  if (/SN|PL/.test(wx)) w.push(['🥾', 'Snow boots']);
+  else if (/RA|DZ|SH|TS/.test(wx)) w.push(['☂️', 'Umbrella'], ['🥾', 'Rain boots']);
+  return w;
+}
+const WORDS = [
+  ['Radar', 'A big machine that sends out invisible beams. When they bounce off raindrops, we can see the rain on the map!'],
+  ['Wind', 'Moving air! The little arrows show which way the wind is blowing.'],
+  ['Dew point', 'How much water is hiding in the air. When it is close to the temperature, it might be foggy.'],
+  ['Cloud', 'Lots and lots of teeny water drops floating together in the sky.'],
+  ['Thunder', 'The BOOM that lightning makes. Count after the flash: the bigger the number, the farther away it is.'],
+  ['Snowflake', 'Water that froze into a crystal high in a cloud. Every one has six sides!'],
+  ['Forecast', 'A weather guess for later, made with math and super-fast computers.'],
+  ['Front', 'Where warm air and cold air bump into each other. Fronts often bring rain.'],
+  ['Humidity', 'How sticky the air feels. More water in the air means more sticky!'],
+  ['Temperature', 'How hot or cold the air is. The numbers on the map are temperatures.'],
+  ['Freezing', 'At 32 degrees, water turns into ice. Brrr!'],
+  ['Station', 'A spot with weather tools that measure the air and send the numbers to us.']
+];
+
+/* ---------- render ---------- */
+const stnLayer = L.layerGroup().addTo(map);
+function popupFor(s) {
+  const el = document.createElement('div');
+  const m = mph(s.kt), g = mph(s.gust);
+  const t = s.t == null ? '' : `It is <b>${Math.round(s.t)}°</b> here. `;
+  const w = m == null ? '' : m < 3 ? 'No wind right now.' : `Wind ${Math.round(m)} mph${g ? `, gusts ${Math.round(g)}` : ''}.`;
+  el.innerHTML = `<div style="font-size:13px;color:#9fb0cc">${esc(s.name || s.id)} · ${s.src === 'asos' ? 'airport station' : /^MD\d+$/.test(s.id || '') ? 'road weather station' : 'mesonet station'}</div>
+    <div>${t}${w}</div>${s.td != null ? `<div style="font-size:14px;color:#9fb0cc">Dew point ${Math.round(s.td)}°</div>` : ''}`;
+  return el;
+}
+function render() {
+  stnLayer.clearLayers();
+  const b = map.getBounds().pad(0.1);
+  const list = [...state.asos, ...(state.meso ? state.mesonet : [])]
+    .filter(s => s.t != null && b.contains([s.lat, s.lon]));
+  const gap = state.mode === 'dad' ? 84 : 80, cells = new Map(), kept = [];
+  const key = (x, y) => x + ',' + y;
+  for (const s of list) {
+    const p = map.latLngToContainerPoint([s.lat, s.lon]);
+    const gx = Math.floor(p.x / gap), gy = Math.floor(p.y / gap);
+    let hit = false;
+    for (let dx = -1; dx <= 1 && !hit; dx++) for (let dy = -1; dy <= 1 && !hit; dy++)
+      for (const q of cells.get(key(gx + dx, gy + dy)) || []) if (Math.hypot(q.x - p.x, q.y - p.y) < gap) { hit = true; break; }
+    if (hit) continue;
+    const k = key(gx, gy); (cells.get(k) || cells.set(k, []).get(k)).push(p);
+    kept.push(s);
+  }
+  for (const s of kept) {
+    L.marker([s.lat, s.lon], { icon: state.mode === 'dad' ? dadIcon(s) : kidIcon(s), zIndexOffset: s.src === 'asos' ? 100 : 0 })
+      .bindPopup(() => popupFor(s), { closeButton: false })
+      .addTo(stnLayer);
+  }
+}
+
+function dist(a, b) { const k = Math.cos(a.lat * Math.PI / 180); return Math.hypot(a.lat - b.lat, (a.lon - b.lon) * k) * 69; }
+function updatePanel() {
+  const home = CONFIG.HOME;
+  const all = [...state.asos, ...state.mesonet].filter(s => s.t != null);
+  if (!all.length) return;
+  const near = all.reduce((a, s) => dist(home, s) < dist(home, a) ? s : a);
+  const asosNear = state.asos.filter(s => s.t != null).sort((a, b) => dist(home, a) - dist(home, b))[0];
+  const wx = asosNear && dist(home, asosNear) < 20 ? asosNear.wx : '';
+  const sky = asosNear ? asosNear.sky : null;
+  $('temp').textContent = Math.round(near.t) + '°';
+  const fl = feelsLike(near.t, near.kt);
+  $('feels').textContent = Math.round(fl) < Math.round(near.t) - 1 ? `Feels like ${Math.round(fl)}° with the wind` : `Near ${home.name}`;
+  $('sky').textContent = skyWords(sky, wx);
+  $('wind').textContent = windWords(near.kt);
+  $('wear').innerHTML = wearList(near.t, wx).map(([i, t]) => `<span class="chip"><b>${i}</b>${esc(t)}</span>`).join('');
+}
+function updateWord() {
+  const d = new Date(), day = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5);
+  const [w, p] = WORDS[day % WORDS.length];
+  $('word').querySelector('h3').textContent = w;
+  $('word').querySelector('p').textContent = p;
+}
+function updateStatus() {
+  const t = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const errs = Object.entries(state.errors).filter(([, v]) => v).map(([k]) => k);
+  $('status').textContent = `Updated ${t} · ${state.asos.length} ASOS · ${state.mesonet.length} mesonet` + (errs.length ? ` · trouble: ${errs.join(', ')}` : '');
+}
+
+/* ---------- controls ---------- */
+function syncButtons() {
+  $('vLocal').classList.toggle('on', state.view === 'local');
+  $('vRegional').classList.toggle('on', state.view === 'regional');
+  $('mKid').classList.toggle('on', state.mode === 'kid');
+  $('mDad').classList.toggle('on', state.mode === 'dad');
+  $('tRadar').classList.toggle('on', state.radar);
+  $('rOp').disabled = !state.radar;
+  $('tVel').classList.toggle('on', state.velocity);
+  $('tVel').disabled = !state.radar || map.getZoom() < CONFIG.SITE_RADAR.MIN_ZOOM;
+  $('tLoop').classList.toggle('on', state.loop);
+  $('tTraffic').classList.toggle('on', state.traffic);
+  $('tMeso').classList.toggle('on', state.meso);
+}
+function setView(v) {
+  state.view = v;
+  if (v === 'local') map.flyTo([CONFIG.HOME.lat, CONFIG.HOME.lon], CONFIG.LOCAL_ZOOM, { duration: 1 });
+  else map.flyTo(CONFIG.REGIONAL.center, CONFIG.REGIONAL.zoom, { duration: 1 });
+  syncButtons();
+}
+$('vLocal').onclick = () => setView('local');
+$('vRegional').onclick = () => setView('regional');
+$('mKid').onclick = () => { state.mode = 'kid'; syncButtons(); render(); };
+$('mDad').onclick = () => { state.mode = 'dad'; syncButtons(); render(); };
+const rOp = $('rOp');
+rOp.value = Math.round(state.radarOpacity * 100); $('rOpV').textContent = rOp.value + '%';
+rOp.oninput = () => {
+  state.radarOpacity = rOp.value / 100; $('rOpV').textContent = rOp.value + '%';
+  store('wx_rop', String(state.radarOpacity)); showFrame(fi);
+};
+// keep map from panning while dragging the slider
+L.DomEvent.disableClickPropagation(rOp.parentNode); L.DomEvent.disableScrollPropagation(rOp.parentNode);
+$('tRadar').onclick = () => { state.radar = !state.radar; syncButtons(); setRadar(); };
+$('tVel').onclick = () => { state.velocity = !state.velocity; syncButtons(); refreshRadar(); };
+$('tLoop').onclick = () => { state.loop = !state.loop; syncButtons(); setRadar(); };
+$('tTraffic').onclick = () => { state.traffic = !state.traffic; syncButtons(); setTraffic(); };
+$('tMeso').onclick = () => { state.meso = !state.meso; syncButtons(); render(); };
+map.on('moveend zoomend', render);
+
+let idle;
+function poke() {
+  clearTimeout(idle);
+  idle = setTimeout(() => { map.closePopup(); if (state.view !== 'local' || map.getZoom() !== CONFIG.LOCAL_ZOOM || map.getCenter().distanceTo([CONFIG.HOME.lat, CONFIG.HOME.lon]) > 500) setView('local'); }, CONFIG.IDLE_RETURN_MIN * 60000);
+}
+['pointerdown', 'wheel', 'keydown'].forEach(e => addEventListener(e, poke, { passive: true }));
+
+function tick() { $('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+
+async function refreshObs() {
+  const [a, im] = await Promise.allSettled([loadAsos(), loadIemMeso()]);
+  state.errors.IEM = a.status === 'rejected';
+  state.errors['IEM mesonet'] = im.status === 'rejected';
+  const stale = t => Date.now() - (t || 0) > 30 * 60000;          // don't show old obs as current
+  if (stale(state.asosAt)) state.asos = [];
+  if (stale(state.iemMesoAt)) state.mesonet = [];
+  render(); updatePanel(); updateStatus();
+}
+/* ---------- NWS 3-day forecast (api.weather.gov) ---------- */
+const NWS = 'https://api.weather.gov';
+let fcUrl = '', fcUrlAt = 0;
+function forecastDays(periods) {
+  const days = [];
+  for (const p of periods || []) {
+    if (!p || typeof p.startTime !== 'string' || !Number.isFinite(p.temperature)) continue;
+    const date = p.startTime.slice(0, 10);            // local date from the period's own offset
+    const pop = p.probabilityOfPrecipitation && Number.isFinite(p.probabilityOfPrecipitation.value) ? p.probabilityOfPrecipitation.value : 0;
+    let d = days.find(x => x.date === date);
+    if (!d) { d = { date, first: !days.length, name: p.name || '', short: '', hi: null, lo: null, pop: 0 }; days.push(d); }
+    if (p.isDaytime) { d.hi = p.temperature; d.short = p.shortForecast || ''; d.name = p.name || d.name; }
+    else { d.lo = p.temperature; if (!d.short) d.short = p.shortForecast || ''; }
+    d.pop = Math.max(d.pop, pop);
+  }
+  return days.slice(0, 3);
+}
+function dayLabel(d) {
+  if (d.first) return /tonight|overnight/i.test(d.name) && d.hi == null ? 'Tonight' : 'Today';
+  return new Date(d.date + 'T12:00:00').toLocaleDateString([], { weekday: 'short' });
+}
+async function loadForecast() {
+  const { lat, lon } = CONFIG.HOME;
+  if (!fcUrl || Date.now() - fcUrlAt > 864e5) {        // grid mapping can change: re-check /points daily
+    const pt = await getJSON(`${NWS}/points/${lat.toFixed(4)},${lon.toFixed(4)}`);
+    const u = pt && pt.properties && pt.properties.forecast;
+    if (typeof u !== 'string' || !u.startsWith(NWS + '/')) throw new Error('no forecast URL');
+    fcUrl = u; fcUrlAt = Date.now();
+  }
+  const fc = await getJSON(fcUrl);
+  const days = forecastDays(fc && fc.properties && fc.properties.periods);
+  if (!days.length) throw new Error('empty forecast');
+  $('fcRows').innerHTML = days.map(d => `<div class="r"><span class="d">${esc(dayLabel(d))}</span>` +
+    `<span class="s" title="${esc(d.short)}">${d.pop >= 20 ? `<span class="pop">${Math.round(d.pop)}%</span>` : ''}${esc(d.short)}</span>` +
+    `<span>${d.hi != null ? `<span class="hi">${Math.round(d.hi)}°</span>` : ''}${d.hi != null && d.lo != null ? ' / ' : ''}${d.lo != null ? `<span class="lo">${Math.round(d.lo)}°</span>` : ''}</span></div>`).join('');
+}
+async function refreshForecast() {
+  try { await loadForecast(); state.errors['NWS forecast'] = false; }
+  catch (e) { state.errors['NWS forecast'] = true; fcUrl = fcUrl && Date.now() - fcUrlAt < 3600e3 ? fcUrl : ''; }
+  updateStatus();
+}
+
+function refreshAll() { refreshRadar(); refreshObs(); updateWord(); }
+
+/* ---------- MARC: schedule (marc.json) + GTFS-realtime trip updates & alerts ---------- */
+const PROTO = `syntax = "proto2"; package transit_realtime;
+message FeedMessage { optional FeedHeader header = 1; repeated FeedEntity entity = 2; }
+message FeedHeader { optional string gtfs_realtime_version = 1; optional uint64 timestamp = 3; }
+message FeedEntity { optional string id = 1; optional bool is_deleted = 2; optional TripUpdate trip_update = 3; optional Alert alert = 5; }
+message TripDescriptor { optional string trip_id = 1; optional string start_time = 2; optional string start_date = 3;
+  optional int32 schedule_relationship = 4; optional string route_id = 5; optional uint32 direction_id = 6; }
+message TripUpdate { optional TripDescriptor trip = 1; repeated StopTimeUpdate stop_time_update = 2; optional uint64 timestamp = 4; optional int32 delay = 5;
+  message StopTimeEvent { optional int32 delay = 1; optional int64 time = 2; }
+  message StopTimeUpdate { optional uint32 stop_sequence = 1; optional StopTimeEvent arrival = 2; optional StopTimeEvent departure = 3;
+    optional string stop_id = 4; optional int32 schedule_relationship = 5; } }
+message Alert { repeated TimeRange active_period = 1; repeated EntitySelector informed_entity = 5; optional int32 cause = 6; optional int32 effect = 7;
+  optional TranslatedString header_text = 10; optional TranslatedString description_text = 11; optional int32 severity_level = 14; }
+message TimeRange { optional uint64 start = 1; optional uint64 end = 2; }
+message EntitySelector { optional string agency_id = 1; optional string route_id = 2; optional int32 route_type = 3; optional TripDescriptor trip = 4; optional string stop_id = 5; }
+message TranslatedString { repeated Translation translation = 1; message Translation { optional string text = 1; optional string language = 2; } }`;
+const CANCELED = 3, SKIPPED = 1;
+const marc = { sched: null, rt: new Map(), rtOk: null, alerts: [], watchRoutes: new Set(), snoozed: new Set(), snoozeUntil: 0, current: [], loadedAt: 0 };
+let FeedMessage = null;
+function feedType() {
+  if (!FeedMessage && window.protobuf) FeedMessage = protobuf.parse(PROTO).root.lookupType('transit_realtime.FeedMessage');
+  return FeedMessage;
+}
+async function getFeed(k) {
+  const url = CONFIG.MARC_PROXY ? `${CONFIG.MARC_PROXY.replace(/\/$/, '')}/?feed=${k}` : MARC_FEEDS[k];
+  const r = await fetch(url, { cache: 'no-store' });
+  if (!r.ok) throw new Error(r.status);
+  const T = feedType(); if (!T) throw new Error('protobuf library missing');
+  return T.toObject(T.decode(new Uint8Array(await r.arrayBuffer())), { longs: Number });
+}
+const pad2 = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+const hms = t => { const [h, m, s] = t.split(':').map(Number); return h * 3600 + m * 60 + (s || 0); };
+const tc = s => String(s || '').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+const clock = d => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const txt = ts => { const tr = (ts && ts.translation) || []; return ((tr.find(t => /^en/i.test(t.language || '')) || tr[0]) || {}).text || ''; };
+
+function svcActive(id, day) {
+  const s = marc.sched.services[id]; if (!s) return false;
+  const k = ymd(day);
+  if (s.remove && s.remove.includes(k)) return false;
+  if (s.add && s.add.includes(k)) return true;
+  return !!s.days && s.days[(day.getDay() + 6) % 7] === 1 && k >= s.start && k <= s.end;
+}
+function status(d) {
+  const info = marc.rt.get(d.trip);
+  if (!info) return { kind: 'none', delay: 0 };
+  // a trip_id repeats every day the service runs: only apply live data to the right day's run
+  if (info.startDate ? info.startDate !== d.svcDate : Math.abs(d.when - Date.now()) > 6 * 3600000) return { kind: 'none', delay: 0 };
+  if (info.canceled || info.skipped.has(d.stop)) return { kind: 'canceled', delay: 0 };
+  let delay = null;
+  const at = info.stops.get(d.stop);
+  if (at) delay = at.delay != null ? at.delay : at.time != null ? at.time - d.when / 1000 : null;
+  if (delay == null) delay = info.tripDelay != null ? info.tripDelay : info.firstDelay;
+  if (delay == null || Math.abs(delay) > 6 * 3600) return { kind: 'none', delay: 0 };
+  return { kind: delay >= CONFIG.MARC_DELAY_MIN * 60 ? 'late' : 'ok', delay };
+}
+function upcoming() {
+  const now = new Date(), out = [];
+  for (const back of [1, 0]) {               // yesterday's service covers after-midnight trains
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
+    for (const d of marc.sched.deps) {
+      if (!svcActive(d.svc, day)) continue;
+      const when = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, 0, hms(d.dep));
+      const x = { ...d, when, svcDate: ymd(day) }; x.st = status(x);
+      if (when.getTime() + x.st.delay * 1000 >= now.getTime() - 60000) out.push(x);
+    }
+  }
+  return out.sort((a, b) => a.when - b.when);
+}
+function indexTripUpdates(feed) {
+  const m = new Map();
+  for (const e of feed.entity || []) {
+    const tu = e.tripUpdate; if (!tu || !tu.trip || !tu.trip.tripId) continue;
+    const info = { startDate: tu.trip.startDate || '', canceled: tu.trip.scheduleRelationship === CANCELED, tripDelay: tu.delay ?? null, firstDelay: null, stops: new Map(), skipped: new Set() };
+    for (const s of tu.stopTimeUpdate || []) {
+      if (s.scheduleRelationship === SKIPPED && s.stopId) info.skipped.add(s.stopId);
+      const ev = s.departure || s.arrival; if (!ev) continue;
+      if (info.firstDelay == null && ev.delay != null) info.firstDelay = ev.delay;
+      if (s.stopId) info.stops.set(s.stopId, { delay: ev.delay ?? null, time: ev.time ?? null });
+    }
+    m.set(tu.trip.tripId, info);
+  }
+  return m;
+}
+const EFFECT = { 1: 'No service', 2: 'Reduced service', 3: 'Significant delays', 4: 'Detour', 6: 'Modified service', 9: 'Stop moved' };
+function relevantAlerts(feed) {
+  const now = Date.now() / 1000, stops = new Set(marc.sched.deps.map(d => d.stop));
+  const trips = new Set(marc.sched.deps.filter(d => marc.watchRoutes.has(d.route)).map(d => d.trip));
+  const agencies = new Set(marc.sched.agencies || []);
+  const out = new Map();
+  for (const e of feed.entity || []) {
+    const a = e && e.alert; if (!a) continue;
+    const periods = a.activePeriod || [];
+    if (periods.length && !periods.some(p => (!p.start || p.start <= now) && (!p.end || now <= p.end))) continue;
+    const hit = (a.informedEntity || []).some(ie => marc.watchRoutes.has(ie.routeId) ||
+      (ie.trip && (marc.watchRoutes.has(ie.trip.routeId) || trips.has(ie.trip.tripId))) ||
+      (ie.stopId && stops.has(ie.stopId) && !ie.routeId) ||
+      // whole-network alerts: tagged only with the MARC agency, or only with route_type 2 (rail)
+      (!ie.routeId && !ie.trip && !ie.stopId && (agencies.has(ie.agencyId) || (ie.routeType === 2 && !ie.agencyId))));
+    if (!hit) continue;
+    const text = (txt(a.headerText) || txt(a.descriptionText) || `MARC: ${EFFECT[a.effect] || 'service alert'}`).replace(/\s+/g, ' ').trim();
+    out.set('A:' + text, text);   // key on text: some feeds mint new entity ids every fetch
+  }
+  return [...out].map(([id, text]) => ({ id, text }));
+}
+
+function bannerItems(list) {
+  const horizon = Date.now() + CONFIG.MARC_LOOKAHEAD_MIN * 60000, items = [...marc.alerts];
+  for (const d of list) {
+    if (!marc.watchRoutes.has(d.route) || d.when.getTime() > horizon) continue;
+    const name = `Train ${d.num ? d.num + ' ' : ''}to ${tc(d.headsign)} (${clock(d.when)})`;
+    const id = `T:${d.trip}:${d.svcDate}:${d.st.kind}`;   // a delay changing 12 -> 13 min is the same problem
+    if (d.st.kind === 'canceled') items.push({ id, text: `${name} is canceled` });
+    else if (d.st.kind === 'late') items.push({ id, text: `${name} is running ${Math.round(d.st.delay / 60)} min late` });
+  }
+  return items;
+}
+function renderTrains() {
+  if (!marc.sched) return;
+  try {
+    const list = upcoming(), cols = [0, 1].map(dir => list.filter(d => d.dir === dir).slice(0, CONFIG.MARC_ROWS));
+    const chip = st => st.kind === 'canceled' ? '<span class="st bad">Canceled</span>'
+      : st.kind === 'late' ? `<span class="st ${st.delay >= 900 ? 'bad' : 'late'}">+${Math.round(st.delay / 60)} min</span>`
+      : st.kind === 'ok' ? '<span class="st ok">On time</span>' : '<span class="st">Scheduled</span>';
+    $('trainsCols').innerHTML = cols.map(c => `<div><div class="dir">${c.length ? 'To ' + esc(tc(c[0].headsign)) : '&nbsp;'}</div>${
+      c.length ? c.map(d => `<div class="row"><span class="t">${clock(d.when)}</span><span class="n">#${esc(d.num || '')}</span>${chip(d.st)}</div>`).join('')
+               : '<div class="row n">No more trains today</div>'}</div>`).join('');
+    $('trainsNote').textContent = marc.rtOk === true ? 'live' : marc.rtOk === false ? 'schedule only' : '';
+    $('trains').classList.add('show');
+
+    const items = bannerItems(list), b = $('banner');
+    marc.current = items;
+    const fresh = items.some(it => !marc.snoozed.has(it.id));
+    const snoozed = !fresh && Date.now() < marc.snoozeUntil;
+    b.querySelector('.msg span').textContent = items.map(it => it.text).join('   •   ');
+    b.classList.toggle('show', items.length > 0 && !snoozed);
+  } catch (e) { state.errors.MARC = true; }
+}
+$('banner').onclick = () => {
+  marc.snoozed = new Set((marc.current || []).map(it => it.id));
+  marc.snoozeUntil = Date.now() + CONFIG.BANNER_SNOOZE_MIN * 60000;
+  $('banner').classList.remove('show');
+};
+
+async function loadMarcSchedule() {
+  try {
+    const r = await fetch(CONFIG.MARC_SCHEDULE, { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    if (!j || !Array.isArray(j.deps) || !j.routes || typeof j.routes !== 'object' || !j.services || typeof j.services !== 'object')
+      throw new Error('marc.json is malformed');
+    j.deps = j.deps.filter(d => d && typeof d.dep === 'string' && /^\d{1,2}:\d{2}(:\d{2})?$/.test(d.dep) && d.trip && d.svc);
+    marc.sched = j; marc.loadedAt = Date.now();
+    const pat = CONFIG.MARC_WATCH_LINES.map(s => s.toLowerCase());
+    marc.watchRoutes = new Set(Object.entries(j.routes)
+      .filter(([, r]) => r && pat.some(p => `${r.short || ''} ${r.long || ''}`.toLowerCase().includes(p))).map(([id]) => id));
+    $('trainsTitle').textContent = 'MARC · ' + (j.station_label || 'trains');
+    const age = Date.now() - Date.parse(j.generated || 0);
+    state.errors['MARC schedule old'] = !(age < 14 * 864e5);   // weekly Action stopped running?
+    state.errors.MARC = false;
+  } catch (e) { state.errors.MARC = true; }
+}
+async function refreshMarc() {
+  if (!marc.sched || Date.now() - marc.loadedAt > 6 * 3600000) await loadMarcSchedule();
+  if (!marc.sched) return updateStatus();
+  const [tu, al] = await Promise.allSettled([getFeed('tu'), getFeed('alerts')]);
+  const now = Date.now(), fresh = f => !(f.header && f.header.timestamp) || now / 1000 - f.header.timestamp < 600;
+  if (tu.status === 'fulfilled' && fresh(tu.value)) { marc.rt = indexTripUpdates(tu.value); marc.rtAt = now; }
+  if (al.status === 'fulfilled' && fresh(al.value)) { marc.alerts = relevantAlerts(al.value); marc.alertsAt = now; }
+  // never show old live data as current: drop it if the feeds stop updating
+  if (now - (marc.rtAt || 0) > 5 * 60000) marc.rt = new Map();
+  if (now - (marc.alertsAt || 0) > 10 * 60000) marc.alerts = [];
+  marc.rtOk = now - (marc.rtAt || 0) <= 5 * 60000;
+  state.errors['MARC live'] = !marc.rtOk;
+  renderTrains(); updateStatus();
+}
+
+/* ---------- go ---------- */
+syncButtons(); setRadar(); refreshRadar(); setTraffic(); tick(); updateWord();
+if (state.view === 'regional') map.setView(CONFIG.REGIONAL.center, CONFIG.REGIONAL.zoom);
+refreshObs();
+refreshForecast();
+setInterval(refreshForecast, CONFIG.FORECAST_REFRESH_MIN * 60000);
+refreshMarc();
+setInterval(refreshMarc, CONFIG.MARC_REFRESH_SEC * 1000);
+setInterval(() => { if (marc.sched) renderTrains(); }, 30000);
+setInterval(tick, 10000);
+setInterval(refreshAll, CONFIG.REFRESH_MIN * 60000);
+setInterval(refreshTraffic, CONFIG.TRAFFIC_REFRESH_MIN * 60000);
+poke();
+}
+</script>
+</body>
+</html>
