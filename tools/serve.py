@@ -12,6 +12,7 @@ import argparse, http.server, os, urllib.parse, urllib.request
 
 FEEDS = {
     "tu": "https://mdotmta-gtfs-rt.s3.amazonaws.com/MARC+RT/marc-tu.pb",
+    "vp": "https://mdotmta-gtfs-rt.s3.amazonaws.com/MARC+RT/marc-vp.pb",
     "alerts": "https://feeds.mta.maryland.gov/alerts.pb",
 }
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

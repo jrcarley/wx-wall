@@ -69,6 +69,11 @@ button:focus-visible{outline:3px solid #fff}
 .leaflet-control-attribution{background:rgba(0,0,0,.5)!important;color:#aaa!important;font-size:10px}
 .leaflet-control-attribution a{color:#ccc!important}
 .osm-dim{filter:invert(1) hue-rotate(180deg) brightness(.8) contrast(.9)}
+.trainpin{position:relative;width:52px;height:34px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.6))}
+.trainpin svg{display:block;animation:chug 1.1s ease-in-out infinite}
+@keyframes chug{50%{transform:translateY(-1.5px)}}
+.trainpin .n{position:absolute;left:50%;top:33px;transform:translateX(-50%);background:var(--c);color:#111;font:900 12px/1.3 Nunito,sans-serif;padding:0 6px;border-radius:7px;white-space:nowrap;box-shadow:0 0 0 1.5px #1b1f2e}
+.trainpin.kid{transform:scale(1.35);transform-origin:50% 75%}
 .homepin{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 0 0 4px rgba(255,213,79,.35)}
 #banner{align-self:stretch;display:none;align-items:center;gap:12px;background:#c62828;color:#fff;border-radius:16px;padding:10px 16px;font-weight:900;font-size:20px;box-shadow:0 4px 16px rgba(0,0,0,.5);overflow:hidden;cursor:pointer}
 #banner.show{display:flex}
@@ -105,7 +110,7 @@ button:focus-visible{outline:3px solid #fff}
 <div id="bar">
   <div class="grp"><button id="vLocal">Near home</button><button id="vRegional">Big map</button></div>
   <div class="grp"><button id="mKid">Kid</button><button id="mDad">Dad</button></div>
-  <div class="grp"><button id="tRadar">Radar</button><label class="op" title="Radar opacity"><input id="rOp" type="range" min="10" max="100" step="5" aria-label="Radar opacity"><span id="rOpV"></span></label><button id="tVel" title="0.5° radial velocity (zoom in near home)">Velocity</button><button id="tLoop">Loop</button><button id="tTraffic">Traffic</button><button id="tMeso">Mesonet</button></div>
+  <div class="grp"><button id="tRadar">Radar</button><label class="op" title="Radar opacity"><input id="rOp" type="range" min="10" max="100" step="5" aria-label="Radar opacity"><span id="rOpV"></span></label><button id="tVel" title="0.5° radial velocity (zoom in near home)">Velocity</button><button id="tLoop">Loop</button><button id="tTraffic">Traffic</button><button id="tMeso">Mesonet</button><button id="tTrains">Trains</button></div>
   <div id="clock">--:--</div>
 </div>
 
@@ -155,6 +160,11 @@ const CONFIG = {
   // Keys can also be passed in the kiosk URL: ?tt=KEY&carto=KEY (kept out of the repo)
   TOMTOM_KEY: '',
   CARTO_KEY: '',                          // free basemap key: carto.com/basemaps/apikey (or ?carto=KEY)
+  // airport stations (ASOS/AWOS) from the NWS API, one request each; IEM is the backup.
+  // A station that doesn't exist or isn't reporting is simply skipped.
+  NWS_OBS_STATIONS: ['KDCA', 'KIAD', 'KBWI', 'KGAI', 'KFDK', 'KHGR', 'KCGS', 'KADW', 'KFME', 'KDMW', 'KMTN', 'KDMH', 'KAPG',
+    'KW29', 'KESN', 'KSBY', 'KOXB', 'KNHK', 'K2W6', 'KCBE', 'KMRB', 'KJYO', 'KHEF', 'KNYG', 'KRMN', 'KEZF', 'KOKV',
+    'KCHO', 'KSHD', 'KRIC', 'KPHF', 'KORF', 'KEKN', 'KILG', 'KDOV', 'KGED', 'KPHL', 'KACY', 'KMDT', 'KTHV', 'KLNS'],
   // keyless mesonet: Maryland road-weather (RWIS) + RAWS/DCP sites via IEM (VA_RWIS has no current data)
   IEM_MESO_NETWORKS: ['MD_RWIS', 'MD_DCP'],
   IEM_NETWORKS: ['MD_ASOS', 'VA_ASOS', 'DC_ASOS', 'PA_ASOS', 'DE_ASOS', 'WV_ASOS', 'NJ_ASOS'],
@@ -165,10 +175,10 @@ const CONFIG = {
   IDLE_RETURN_MIN: 3,                     // snap back to local view after this long untouched
   LOOP_MS: 500,
   RADAR_OPACITY: 0.65,
-  // single-site super-res radar for the close-in view (IEM RIDGE imagery); mosaic below MIN_ZOOM
+  // radar: single-site super-res near home (zoom >= MIN_ZOOM), MRMS mosaic below; PRODUCT is the IEM backup product
   SITE_RADAR: { SITE: 'LWX', PRODUCT: 'N0B', MIN_ZOOM: 9, LOOP_MIN: 60 },
-  // 0.5 deg super-res base radial velocity from NWS's radar GeoServer (WMS, same site)
-  VELOCITY: { WMS: 'https://opengeo.ncep.noaa.gov/geoserver', FRAMES: 6 },
+  NWS_WMS: 'https://opengeo.ncep.noaa.gov/geoserver',
+  LOCAL_REFLECTIVITY: 'mrms',             // 'mrms' = MRMS everywhere; 'site' = LWX single-radar super-res near home
   // ---- MARC ----
   MARC_SCHEDULE: 'marc.json',            // built weekly by tools/build_marc.py (GitHub Action)
   MARC_PROXY: '',                         // e.g. 'https://marc-proxy.you.workers.dev' (or ?marc=URL); blank = try MTA feeds directly
@@ -177,11 +187,12 @@ const CONFIG = {
   MARC_DELAY_MIN: 5,                      // minutes late before a train counts as delayed
   MARC_LOOKAHEAD_MIN: 120,                // only flag delays for trains leaving within this window
   MARC_ROWS: 3,                           // departures shown per direction
-  MARC_REFRESH_SEC: 60,
+  MARC_REFRESH_SEC: 30,                   // MTA updates the live feeds about every 30 s
   BANNER_SNOOZE_MIN: 30                   // tapping the banner hides it this long (new problems re-show it)
 };
 const MARC_FEEDS = {
   tu: 'https://mdotmta-gtfs-rt.s3.amazonaws.com/MARC+RT/marc-tu.pb',
+  vp: 'https://mdotmta-gtfs-rt.s3.amazonaws.com/MARC+RT/marc-vp.pb',
   alerts: 'https://feeds.mta.maryland.gov/alerts.pb'
 };
 /* ======================================================= */
@@ -204,7 +215,7 @@ const state = {
   mode: qs.get('mode') === 'dad' ? 'dad' : 'kid',
   radar: true, loop: true, traffic: !!CONFIG.TOMTOM_KEY, meso: true,
   asos: [], mesonet: [], errors: {},
-  velocity: false,
+  velocity: false, nwsDown: false, trains: true,
   radarOpacity: Math.min(1, Math.max(0.1, parseFloat(store('wx_rop')) || CONFIG.RADAR_OPACITY))
 };
 
@@ -232,7 +243,13 @@ if (CONFIG.CARTO_KEY) {
 }
 L.marker([CONFIG.HOME.lat, CONFIG.HOME.lon], { icon: L.divIcon({ className: '', html: '<div class="homepin"></div>', iconSize: [18, 18] }), zIndexOffset: 1000, interactive: false }).addTo(map);
 
-/* ---------- radar: IEM NEXRAD mosaic (regional) + single-site super-res N0B (near home) ---------- */
+/* ---------- radar ----------
+   primary (NWS GeoServer, operational):
+     reflectivity -> conus_bref_qcd  MRMS quality-controlled 1 km mosaic, every zoom
+                     (CONFIG.LOCAL_REFLECTIVITY = 'site' uses kXXX_sr_bref near home instead)
+     velocity   -> kXXX_sr_bvel  single-radar super-res base radial velocity
+   backup (IEM), only fetched while NWS is failing:
+     near home  -> IEM RIDGE N0B;  big map -> IEM NEXRAD mosaic */
 const TILE = 'https://mesonet.agron.iastate.edu';
 const OFFSETS = [50, 45, 40, 35, 30, 25, 20, 15, 10, 5, 0];
 const bucket = () => Math.floor(Date.now() / 300000);
@@ -240,15 +257,30 @@ const mosaicUrl = (off, b) => {
   const name = off === 0 ? 'nexrad-n0q-900913' : `nexrad-n0q-900913-m${String(off).padStart(2, '0')}m`;
   return `${TILE}/cache/tile.py/1.0.0/${name}/{z}/{x}/{y}.png?v=${b}`;
 };
-const radarLayer = (url, attribution) => L.tileLayer(url, { pane: 'radar', opacity: 0, maxNativeZoom: 12, maxZoom: 18, attribution });
-const MOSAIC_ATTR = 'Radar: <a href="https://mesonet.agron.iastate.edu/">IEM</a> NEXRAD mosaic';
+const nwsHealth = { ok: 0, err: 0 };      // per 30 s window
+const nwsTilesFailing = () => nwsHealth.err >= 6 && nwsHealth.ok === 0;
+const iemLayer = (url, attribution) => L.tileLayer(url, { pane: 'radar', opacity: 0, maxNativeZoom: 12, maxZoom: 18, attribution });
 const sets = {
-  mosaic: OFFSETS.map(off => ({ layer: radarLayer(mosaicUrl(off, bucket()), off === 0 ? MOSAIC_ATTR : ''), label: off === 0 ? 'now' : `${off} min ago`, off })),
-  site: []   // filled from IEM's scan list: [{ts, layer, label}]
+  nwsLocal: [],   // NWS single-radar reflectivity
+  nws: [],        // NWS MRMS mosaic
+  vel: [],        // NWS velocity
+  site: [],       // IEM N0B (backup)
+  mosaic: OFFSETS.map(off => ({ off, label: off === 0 ? 'now' : `${off} min ago`,
+    layer: iemLayer(mosaicUrl(off, bucket()), off === 0 ? 'Radar: <a href="https://mesonet.agron.iastate.edu/">IEM</a> NEXRAD mosaic' : '') }))
 };
-let siteKind = '', active = 'mosaic', fi = OFFSETS.length - 1, loopTimer = null, hold = 0;
-const useSite = () => sets.site.length > 0 && map.getZoom() >= CONFIG.SITE_RADAR.MIN_ZOOM;
+let active = 'nws', fi = 0, loopTimer = null, hold = 0;
 const ago = ts => { const m = Math.round((Date.now() - Date.parse(ts)) / 60000); return m <= 1 ? 'now' : `${m} min ago`; };
+function pickSet() {
+  const near = map.getZoom() >= CONFIG.SITE_RADAR.MIN_ZOOM;
+  if (state.velocity && near && sets.vel.length) return 'vel';
+  if (near && CONFIG.LOCAL_REFLECTIVITY === 'site') {   // optional single-radar super-res near home
+    if (!state.nwsDown && sets.nwsLocal.length) return 'nwsLocal';
+    if (sets.site.length) return 'site';
+  }
+  if (near && state.nwsDown && sets.site.length) return 'site';   // MRMS down: IEM's LWX near home
+  if (!state.nwsDown) return 'nws';             // (empty until the first load finishes: draws nothing, fetches nothing)
+  return 'mosaic';
+}
 
 function legend(vel) {
   $('legRamp').classList.toggle('vel', vel);
@@ -260,13 +292,15 @@ function showFrame(i) {
   const fr = sets[active];
   fr.forEach((f, j) => f.layer.setOpacity(state.radar && j === i ? state.radarOpacity : 0));
   if (!state.radar || !fr[i]) { $('frame').textContent = ''; return; }
-  const vel = active === 'site' && siteKind === 'vel';
-  const src = active === 'site' ? `${CONFIG.SITE_RADAR.SITE} ${vel ? '0.5° velocity' : 'super-res'}` : 'mosaic';
-  $('frame').textContent = `Radar (${src}): ${active === 'site' ? (fr[i].ts ? ago(fr[i].ts) : 'latest') : fr[i].label}`;
-  legend(vel);
+  const S = CONFIG.SITE_RADAR.SITE;
+  const src = { nwsLocal: `${S} super-res`, nws: 'MRMS mosaic', vel: `${S} 0.5° velocity`,
+                site: `${S} super-res, IEM backup`, mosaic: 'IEM mosaic backup' }[active];
+  const when = active === 'mosaic' ? fr[i].label : fr[i].ts ? ago(fr[i].ts) : 'latest';
+  $('frame').textContent = `Radar (${src}): ${when}`;
+  legend(active === 'vel');
 }
 function setRadar() {
-  const want = useSite() ? 'site' : 'mosaic';
+  const want = pickSet();
   if (want !== active) fi = sets[want].length - 1;
   active = want;
   for (const [name, fr] of Object.entries(sets))
@@ -282,7 +316,45 @@ function setRadar() {
   if (fi > n - 1 || fi < 0) fi = n - 1;
   showFrame(fi);
 }
-async function loadSiteScans() {
+function replaceSet(name, next) {
+  for (const f of sets[name]) if (!next.includes(f)) map.removeLayer(f.layer);
+  sets[name] = next;
+}
+// NWS GeoServer WMS loop. Scan times come from the layer's GetCapabilities; if that can't be read
+// (network/CORS) we show the latest scan only. If it can be read but the layer isn't listed, throw.
+async function loadWmsLoop(name, ws, lyr, frames, spanMin, attribution) {
+  const base = CONFIG.NWS_WMS;
+  const mk = ts => ({ ts, layer: L.tileLayer.wms(`${base}/${ws}/ows`, Object.assign({
+      layers: lyr, styles: '', format: 'image/png', transparent: true, version: '1.3.0', tileSize: 512,
+      pane: 'radar', opacity: 0, maxZoom: 18, attribution
+    }, ts ? { time: ts } : {})).on('tileload', () => nwsHealth.ok++).on('tileerror', () => nwsHealth.err++) });
+  let times = null;
+  try {
+    const r = await fetch(`${base}/${ws}/${lyr}/ows?service=wms&version=1.3.0&request=GetCapabilities`, { cache: 'no-store' });
+    if (r.ok) times = await r.text();
+    else times = new Error(`NWS ${r.status}`);   // server answered with an error: treat as down
+  } catch (e) { times = null; }                  // unreadable (network/CORS): show latest scan only
+  if (times instanceof Error) throw times;
+  let list = [];
+  if (times !== null) {
+    const xml = new DOMParser().parseFromString(times, 'text/xml');
+    if (![...xml.getElementsByTagName('Name')].some(n => n.textContent.trim() === lyr)) throw new Error(`${lyr} not offered`);
+    const dim = [...xml.getElementsByTagName('Dimension')].find(d => d.getAttribute('name') === 'time');
+    list = (dim ? dim.textContent : '').split(',').map(t => t.trim())
+      .filter(t => /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(t) && Date.now() - Date.parse(t) <= spanMin * 60000);
+    if (list.length > frames) {                       // evenly thin to `frames`, always keeping the newest
+      const step = (list.length - 1) / (frames - 1);
+      list = Array.from({ length: frames }, (_, k) => list[Math.round(k * step)]);
+    }
+  }
+  const keep = new Map(sets[name].map(f => [f.ts, f]));
+  replaceSet(name, list.length ? list.map(t => keep.get(t) || mk(t)) : [keep.get(null) || mk(null)]);
+}
+const siteWs = () => 'k' + CONFIG.SITE_RADAR.SITE.toLowerCase();
+const loadNwsLocal = () => loadWmsLoop('nwsLocal', siteWs(), `${siteWs()}_sr_bref`, 10, CONFIG.SITE_RADAR.LOOP_MIN, `Radar: NWS ${CONFIG.SITE_RADAR.SITE}`);
+const loadNwsMosaic = () => loadWmsLoop('nws', 'conus', 'conus_bref_qcd', 10, 50, 'Radar: NWS MRMS');
+const loadVelScans = () => loadWmsLoop('vel', siteWs(), `${siteWs()}_sr_bvel`, 6, 30, `Velocity: NWS ${CONFIG.SITE_RADAR.SITE}`);
+async function loadIemSite() {
   const { SITE, PRODUCT, LOOP_MIN } = CONFIG.SITE_RADAR;
   const iso = d => d.toISOString().slice(0, 16) + 'Z';
   const end = new Date(), start = new Date(end - (LOOP_MIN + 10) * 60000);
@@ -291,42 +363,33 @@ async function loadSiteScans() {
     .map(s => s && s.ts).filter(ts => typeof ts === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/.test(ts))
     .filter(ts => Date.now() - Date.parse(ts) <= LOOP_MIN * 60000).slice(-12);
   if (!scans.length) throw new Error('no recent scans');
-  const keep = new Map(siteKind === 'refl' ? sets.site.map(f => [f.ts, f]) : []);
-  const next = scans.map(ts => keep.get(ts) || {
-    ts, layer: radarLayer(`${TILE}/c/tile.py/1.0.0/ridge::${SITE}-${PRODUCT}-${ts.replace(/\D/g, '')}/{z}/{x}/{y}.png`,
+  const keep = new Map(sets.site.map(f => [f.ts, f]));
+  replaceSet('site', scans.map(ts => keep.get(ts) || {
+    ts, layer: iemLayer(`${TILE}/c/tile.py/1.0.0/ridge::${SITE}-${PRODUCT}-${ts.replace(/\D/g, '')}/{z}/{x}/{y}.png`,
       `Radar: <a href="https://mesonet.agron.iastate.edu/">IEM</a> ${SITE} ${PRODUCT}`)
-  });
-  for (const f of sets.site) if (!next.includes(f)) map.removeLayer(f.layer);
-  sets.site = next; siteKind = 'refl';
+  }));
 }
-async function loadVelScans() {
-  const site = 'k' + CONFIG.SITE_RADAR.SITE.toLowerCase(), lyr = `${site}_sr_bvel`, base = CONFIG.VELOCITY.WMS;
-  const mk = ts => ({ ts, layer: L.tileLayer.wms(`${base}/${site}/ows`, Object.assign({
-    layers: lyr, styles: '', format: 'image/png', transparent: true, version: '1.3.0', tileSize: 512,
-    pane: 'radar', opacity: 0, maxZoom: 18, attribution: `Velocity: NWS ${CONFIG.SITE_RADAR.SITE}`
-  }, ts ? { time: ts } : {})) });
-  let times = [];
-  try {   // scan times for the loop; if the server won't share them, show the latest scan only
-    const r = await fetch(`${base}/${site}/${lyr}/ows?service=wms&version=1.3.0&request=GetCapabilities`, { cache: 'no-store' });
-    const xml = new DOMParser().parseFromString(await r.text(), 'text/xml');
-    const dim = [...xml.getElementsByTagName('Dimension')].find(d => d.getAttribute('name') === 'time');
-    times = (dim ? dim.textContent : '').split(',').map(t => t.trim())
-      .filter(t => /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(t) && Date.now() - Date.parse(t) <= CONFIG.SITE_RADAR.LOOP_MIN * 60000)
-      .slice(-CONFIG.VELOCITY.FRAMES);
-  } catch (e) { times = []; }
-  const keep = new Map(siteKind === 'vel' ? sets.site.map(f => [f.ts, f]) : []);
-  const next = times.length ? times.map(t => keep.get(t) || mk(t)) : [keep.get(null) || mk(null)];
-  for (const f of sets.site) if (!next.includes(f)) map.removeLayer(f.layer);
-  sets.site = next; siteKind = 'vel';
+
+async function refreshRadar(tilesFailing = false) {
+  const siteMode = CONFIG.LOCAL_REFLECTIVITY === 'site';
+  const [m, l] = await Promise.allSettled([loadNwsMosaic(), siteMode ? loadNwsLocal() : Promise.resolve()]);
+  if (l.status === 'rejected') replaceSet('nwsLocal', []);      // near home falls back on its own
+  state.nwsDown = m.status === 'rejected' || tilesFailing;
+  if (state.nwsDown || l.status === 'rejected') {                // only touch IEM when NWS isn't enough
+    const b = bucket(); sets.mosaic.forEach(f => f.layer.setUrl(mosaicUrl(f.off, b)));
+    try { await loadIemSite(); } catch (e) { replaceSet('site', []); }
+  } else if (sets.site.length) replaceSet('site', []);
+  state.errors['NWS radar (using IEM backup)'] = state.nwsDown || l.status === 'rejected';
+  if (state.velocity) { try { await loadVelScans(); state.errors['NWS velocity'] = false; } catch (e) { state.errors['NWS velocity'] = true; } }
+  setRadar(); updateStatus();
 }
-async function refreshRadar() {
-  const b = bucket();
-  sets.mosaic.forEach(f => f.layer.setUrl(mosaicUrl(f.off, b)));
-  try { await (state.velocity ? loadVelScans() : loadSiteScans()); state.errors[CONFIG.SITE_RADAR.SITE + ' radar'] = false; }
-  catch (e) { sets.site.forEach(f => map.removeLayer(f.layer)); sets.site = []; state.errors[CONFIG.SITE_RADAR.SITE + ' radar'] = true; }
-  setRadar();
-}
-map.on('zoomend', () => { syncButtons(); if ((useSite() ? 'site' : 'mosaic') !== active) setRadar(); });
+// catch an NWS outage between refreshes: its tiles erroring with none loading
+setInterval(() => {
+  const failing = !state.nwsDown && nwsTilesFailing();
+  nwsHealth.ok = nwsHealth.err = 0;
+  if (failing) refreshRadar(true);
+}, 30000);
+map.on('zoomend', () => { syncButtons(); if (pickSet() !== active) setRadar(); });
 
 /* ---------- traffic (TomTom Orbis raster flow) ---------- */
 let trafficLayer = null;
@@ -363,9 +426,54 @@ async function loadIem(networks, src) {
   }
   return out;
 }
+// ---- NWS API station observations (api.weather.gov) ----
+async function pool(items, n, fn) {           // at most n requests in flight: be polite to the NWS API
+  const out = new Array(items.length); let i = 0;
+  await Promise.all(Array.from({ length: n }, async () => {
+    while (i < items.length) { const k = i++; try { out[k] = await fn(items[k]); } catch (e) { out[k] = null; } }
+  }));
+  return out;
+}
+function qv(q) {                               // NWS quantity {unitCode, value} -> number in the unit given
+  return q && typeof q === 'object' && Number.isFinite(q.value) ? q.value : null;
+}
+const toF = q => { const v = qv(q); if (v == null) return null; return /degF/i.test(q.unitCode || '') ? v : v * 9 / 5 + 32; };
+const toKt = q => {
+  const v = qv(q); if (v == null) return null; const u = q.unitCode || '';
+  return /km_h/i.test(u) ? v / 1.852 : /m_s/i.test(u) ? v * 1.94384 : /mi_h|mph/i.test(u) ? v * 0.868976 : /kn|kt/i.test(u) ? v : v / 1.852;
+};
+function parseNwsObs(id, f) {
+  const p = f && f.properties, g = f && f.geometry;
+  if (!p || !g || !Array.isArray(g.coordinates)) return null;
+  const lon = num(g.coordinates[0]), lat = num(g.coordinates[1]);
+  if (lat == null || lon == null) return null;
+  if (!p.timestamp || Date.now() - Date.parse(p.timestamp) > CONFIG.OBS_MAX_AGE_MIN * 60000) return null;
+  let sky = null;
+  for (const l of Array.isArray(p.cloudLayers) ? p.cloudLayers : [])
+    if (l && Object.hasOwn(COVER, l.amount || '')) sky = Math.max(sky ?? 0, COVER[l.amount]);
+  const wx = (Array.isArray(p.presentWeather) ? p.presentWeather : [])
+    .map(w => (w && typeof w.rawString === 'string') ? w.rawString : '').join(' ');
+  const t = toF(p.temperature);
+  if (t == null || t < -60 || t > 130) return null;
+  const dir = qv(p.windDirection);
+  return { src: 'asos', id, name: typeof p.stationName === 'string' && p.stationName ? p.stationName : id, lat, lon,
+    t, td: toF(p.dewpoint), dir, kt: toKt(p.windSpeed), gust: toKt(p.windGust), sky, wx, time: p.timestamp };
+}
+async function loadNwsObs() {
+  const res = await pool(CONFIG.NWS_OBS_STATIONS, 6,
+    id => getJSON(`${NWS}/stations/${encodeURIComponent(id)}/observations/latest`).then(f => parseNwsObs(id, f)));
+  const out = res.filter(Boolean);
+  if (out.length < Math.min(5, CONFIG.NWS_OBS_STATIONS.length)) throw new Error(`NWS obs: only ${out.length} stations`);
+  return out;
+}
 async function loadAsos() {
-  const out = await loadIem(CONFIG.IEM_NETWORKS, 'asos');
-  if (!out.length) throw new Error('IEM returned no observations');
+  let out = [];
+  try { out = await loadNwsObs(); state.errors['NWS obs (using IEM backup)'] = false; }
+  catch (e) {
+    state.errors['NWS obs (using IEM backup)'] = true;
+    out = await loadIem(CONFIG.IEM_NETWORKS, 'asos');     // backup
+  }
+  if (!out.length) throw new Error('no airport observations');
   state.asos = out; state.asosAt = Date.now();
 }
 async function loadIemMeso() {
@@ -566,6 +674,7 @@ function syncButtons() {
   $('tLoop').classList.toggle('on', state.loop);
   $('tTraffic').classList.toggle('on', state.traffic);
   $('tMeso').classList.toggle('on', state.meso);
+  $('tTrains').classList.toggle('on', state.trains);
 }
 function setView(v) {
   state.view = v;
@@ -575,8 +684,8 @@ function setView(v) {
 }
 $('vLocal').onclick = () => setView('local');
 $('vRegional').onclick = () => setView('regional');
-$('mKid').onclick = () => { state.mode = 'kid'; syncButtons(); render(); };
-$('mDad').onclick = () => { state.mode = 'dad'; syncButtons(); render(); };
+$('mKid').onclick = () => { state.mode = 'kid'; syncButtons(); render(); renderVehicles(); };
+$('mDad').onclick = () => { state.mode = 'dad'; syncButtons(); render(); renderVehicles(); };
 const rOp = $('rOp');
 rOp.value = Math.round(state.radarOpacity * 100); $('rOpV').textContent = rOp.value + '%';
 rOp.oninput = () => {
@@ -589,6 +698,7 @@ $('tRadar').onclick = () => { state.radar = !state.radar; syncButtons(); setRada
 $('tVel').onclick = () => { state.velocity = !state.velocity; syncButtons(); refreshRadar(); };
 $('tLoop').onclick = () => { state.loop = !state.loop; syncButtons(); setRadar(); };
 $('tTraffic').onclick = () => { state.traffic = !state.traffic; syncButtons(); setTraffic(); };
+$('tTrains').onclick = () => { state.trains = !state.trains; syncButtons(); renderVehicles(); };
 $('tMeso').onclick = () => { state.meso = !state.meso; syncButtons(); render(); };
 map.on('moveend zoomend', render);
 
@@ -603,7 +713,7 @@ function tick() { $('clock').textContent = new Date().toLocaleTimeString([], { h
 
 async function refreshObs() {
   const [a, im] = await Promise.allSettled([loadAsos(), loadIemMeso()]);
-  state.errors.IEM = a.status === 'rejected';
+  state.errors['Airport obs'] = a.status === 'rejected';
   state.errors['IEM mesonet'] = im.status === 'rejected';
   const stale = t => Date.now() - (t || 0) > 30 * 60000;          // don't show old obs as current
   if (stale(state.asosAt)) state.asos = [];
@@ -658,7 +768,11 @@ function refreshAll() { refreshRadar(); refreshObs(); updateWord(); }
 const PROTO = `syntax = "proto2"; package transit_realtime;
 message FeedMessage { optional FeedHeader header = 1; repeated FeedEntity entity = 2; }
 message FeedHeader { optional string gtfs_realtime_version = 1; optional uint64 timestamp = 3; }
-message FeedEntity { optional string id = 1; optional bool is_deleted = 2; optional TripUpdate trip_update = 3; optional Alert alert = 5; }
+message FeedEntity { optional string id = 1; optional bool is_deleted = 2; optional TripUpdate trip_update = 3; optional VehiclePosition vehicle = 4; optional Alert alert = 5; }
+message VehiclePosition { optional TripDescriptor trip = 1; optional Position position = 2; optional uint32 current_stop_sequence = 3;
+  optional int32 current_status = 4; optional uint64 timestamp = 5; optional string stop_id = 7; optional VehicleDescriptor vehicle = 8; }
+message Position { optional float latitude = 1; optional float longitude = 2; optional float bearing = 3; optional double odometer = 4; optional float speed = 5; }
+message VehicleDescriptor { optional string id = 1; optional string label = 2; }
 message TripDescriptor { optional string trip_id = 1; optional string start_time = 2; optional string start_date = 3;
   optional int32 schedule_relationship = 4; optional string route_id = 5; optional uint32 direction_id = 6; }
 message TripUpdate { optional TripDescriptor trip = 1; repeated StopTimeUpdate stop_time_update = 2; optional uint64 timestamp = 4; optional int32 delay = 5;
@@ -671,7 +785,7 @@ message TimeRange { optional uint64 start = 1; optional uint64 end = 2; }
 message EntitySelector { optional string agency_id = 1; optional string route_id = 2; optional int32 route_type = 3; optional TripDescriptor trip = 4; optional string stop_id = 5; }
 message TranslatedString { repeated Translation translation = 1; message Translation { optional string text = 1; optional string language = 2; } }`;
 const CANCELED = 3, SKIPPED = 1;
-const marc = { sched: null, rt: new Map(), rtOk: null, alerts: [], watchRoutes: new Set(), snoozed: new Set(), snoozeUntil: 0, current: [], loadedAt: 0 };
+const marc = { sched: null, rt: new Map(), rtOk: null, alerts: [], watchRoutes: new Set(), snoozed: new Set(), snoozeUntil: 0, current: [], loadedAt: 0, vehicles: [], vpAt: 0 };
 let FeedMessage = null;
 function feedType() {
   if (!FeedMessage && window.protobuf) FeedMessage = protobuf.parse(PROTO).root.lookupType('transit_realtime.FeedMessage');
@@ -772,6 +886,67 @@ function bannerItems(list) {
   }
   return items;
 }
+function indexVehicles(feed) {
+  const out = [], now = Date.now() / 1000;
+  for (const e of feed.entity || []) {
+    const v = e && e.vehicle, pos = v && v.position;
+    if (!pos || !Number.isFinite(pos.latitude) || !Number.isFinite(pos.longitude)) continue;
+    if (Math.abs(pos.latitude) < 1 && Math.abs(pos.longitude) < 1) continue;     // 0,0 = no fix
+    if (v.timestamp && now - v.timestamp > 15 * 60) continue;                     // stale position
+    out.push({ id: (v.vehicle && v.vehicle.id) || e.id, label: (v.vehicle && v.vehicle.label) || '',
+      trip: v.trip && v.trip.tripId, route: v.trip && v.trip.routeId, lat: pos.latitude, lon: pos.longitude,
+      bearing: Number.isFinite(pos.bearing) ? pos.bearing : null, ts: v.timestamp || null });
+  }
+  return out;
+}
+const trainLayer = L.layerGroup().addTo(map);
+// an original, faceless little commuter train; faces right, flipped when heading west
+function trainSvg(color, west) {
+  const ink = '#1b1f2e';
+  const body = `
+    <rect x="15" y="1.5" width="11" height="3.5" rx="1.75" fill="${color}" stroke="${ink}" stroke-width="1.5"/>
+    <path d="M4 9a5 5 0 0 1 5-5h24c7 0 12 4.5 13.5 11.5V21a2.5 2.5 0 0 1-2.5 2.5H6.5A2.5 2.5 0 0 1 4 21z" fill="${color}" stroke="${ink}" stroke-width="1.8" stroke-linejoin="round"/>
+    <rect x="4.9" y="17.2" width="40.6" height="2.2" fill="#fff" opacity=".85"/>
+    <rect x="8" y="7.5" width="6.5" height="6.5" rx="2.2" fill="#eaf7ff" stroke="${ink}" stroke-width="1.2"/>
+    <rect x="16.5" y="7.5" width="6.5" height="6.5" rx="2.2" fill="#eaf7ff" stroke="${ink}" stroke-width="1.2"/>
+    <rect x="25" y="7.5" width="6.5" height="6.5" rx="2.2" fill="#eaf7ff" stroke="${ink}" stroke-width="1.2"/>
+    <path d="M34 7.5h4.5c2.6 0 5 2.2 5.8 6.5H34z" fill="#bfe8ff" stroke="${ink}" stroke-width="1.2" stroke-linejoin="round"/>
+    <circle cx="44.6" cy="19.6" r="1.5" fill="#fff6a8" stroke="${ink}" stroke-width=".8"/>
+    <g fill="${ink}"><circle cx="11" cy="25" r="3.4"/><circle cx="19" cy="25" r="3.4"/><circle cx="31" cy="25" r="3.4"/><circle cx="39" cy="25" r="3.4"/></g>
+    <g fill="#c9d1e0"><circle cx="11" cy="25" r="1.2"/><circle cx="19" cy="25" r="1.2"/><circle cx="31" cy="25" r="1.2"/><circle cx="39" cy="25" r="1.2"/></g>`;
+  return `<svg width="52" height="34" viewBox="0 0 50 32" aria-hidden="true">
+    <path d="M2 30.2h46" stroke="#c9d1e0" stroke-width="1.6" stroke-linecap="round"/>
+    <g ${west ? 'transform="translate(50 0) scale(-1 1)"' : ''}>${body}</g></svg>`;
+}
+function trainInfo(v) {
+  const sched = marc.sched, route = sched && sched.routes ? sched.routes[v.route] : null;
+  const dep = sched ? sched.deps.find(d => d.trip === v.trip) : null;
+  const num = v.label || (dep && dep.num) || '';
+  const color = route && /^[0-9a-f]{6}$/i.test(route.color || '') ? '#' + route.color : '#ffd54f';
+  const line = route ? tc((route.long || route.short || '').replace(/\s*-\s*washington$/i, '')) : '';
+  const rt = marc.rt.get(v.trip);
+  const delay = rt ? (rt.tripDelay != null ? rt.tripDelay : rt.firstDelay) : null;
+  const status = rt && rt.canceled ? 'canceled' : delay == null ? '' :
+    delay >= CONFIG.MARC_DELAY_MIN * 60 ? `${Math.round(delay / 60)} min late` : 'on time';
+  return { num, color, line, to: dep ? tc(dep.headsign) : '', status };
+}
+function renderVehicles() {
+  trainLayer.clearLayers();
+  if (!state.trains) return;
+  for (const v of marc.vehicles) {
+    const t = trainInfo(v);
+    const west = v.bearing != null && v.bearing > 180 && v.bearing < 360;
+    const html = `<div class="trainpin${state.mode === 'kid' ? ' kid' : ''}" style="--c:${t.color}">${trainSvg(t.color, west)}` +
+      (t.num ? `<span class="n">${esc(t.num)}</span>` : '') + '</div>';
+    const el = document.createElement('div');
+    el.innerHTML = `<div style="font-size:13px;color:#9fb0cc">MARC${t.line ? ' · ' + esc(t.line) + ' Line' : ''}</div>` +
+      `<div><b>Train ${esc(t.num || '')}</b>${t.to ? ' to ' + esc(t.to) : ''}</div>` +
+      (t.status ? `<div>${t.status === 'on time' ? 'On time' : esc(t.status[0].toUpperCase() + t.status.slice(1))}</div>` : '') +
+      (v.ts ? `<div style="font-size:13px;color:#9fb0cc">Seen ${esc(ago(new Date(v.ts * 1000).toISOString()))}</div>` : '');
+    L.marker([v.lat, v.lon], { icon: L.divIcon({ className: '', html, iconSize: [52, 34], iconAnchor: [26, 31] }), zIndexOffset: 1100, keyboard: false })
+      .bindPopup(el, { closeButton: false }).addTo(trainLayer);
+  }
+}
 function renderTrains() {
   if (!marc.sched) return;
   try {
@@ -820,16 +995,19 @@ async function loadMarcSchedule() {
 async function refreshMarc() {
   if (!marc.sched || Date.now() - marc.loadedAt > 6 * 3600000) await loadMarcSchedule();
   if (!marc.sched) return updateStatus();
-  const [tu, al] = await Promise.allSettled([getFeed('tu'), getFeed('alerts')]);
+  const [tu, al, vp] = await Promise.allSettled([getFeed('tu'), getFeed('alerts'), getFeed('vp')]);
   const now = Date.now(), fresh = f => !(f.header && f.header.timestamp) || now / 1000 - f.header.timestamp < 600;
   if (tu.status === 'fulfilled' && fresh(tu.value)) { marc.rt = indexTripUpdates(tu.value); marc.rtAt = now; }
   if (al.status === 'fulfilled' && fresh(al.value)) { marc.alerts = relevantAlerts(al.value); marc.alertsAt = now; }
   // never show old live data as current: drop it if the feeds stop updating
+  if (vp.status === 'fulfilled' && fresh(vp.value)) { marc.vehicles = indexVehicles(vp.value); marc.vpAt = now; }
   if (now - (marc.rtAt || 0) > 5 * 60000) marc.rt = new Map();
+  if (now - (marc.vpAt || 0) > 5 * 60000) marc.vehicles = [];
+  state.errors['MARC trains'] = now - (marc.vpAt || 0) > 5 * 60000;
   if (now - (marc.alertsAt || 0) > 10 * 60000) marc.alerts = [];
   marc.rtOk = now - (marc.rtAt || 0) <= 5 * 60000;
   state.errors['MARC live'] = !marc.rtOk;
-  renderTrains(); updateStatus();
+  renderTrains(); renderVehicles(); updateStatus();
 }
 
 /* ---------- go ---------- */

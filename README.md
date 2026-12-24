@@ -20,9 +20,15 @@ Open http://localhost:8000/?marc=http://localhost:8000/proxy&tt=TOMTOM_KEY&carto
 carto.com/basemaps/apikey); without it the page falls back to a dimmed OpenStreetMap. Full screen: Ctrl+Cmd+F in Chrome.
 Tablet-sized preview: DevTools > device toolbar, e.g. 1280x800.
 
+## Radar
+- Primary (NWS GeoServer, opengeo.ncep.noaa.gov): MRMS 1 km quality-controlled reflectivity at every zoom, and
+  LWX super-res velocity near home (Velocity button). Set `LOCAL_REFLECTIVITY: 'site'` for LWX super-res reflectivity near home.
+- Backup (Iowa Environmental Mesonet): only fetched while NWS fails; the status line says "using IEM backup".
+
 ## Observations
-- ASOS/AWOS (MD, VA, DC and neighbors) and the Mesonet layer (Maryland RWIS road-weather + RAWS/DCP sites) all come
-  from Iowa Environmental Mesonet, no key needed.
+- Airport stations (ASOS/AWOS): NWS API (`api.weather.gov`, latest observation per station; list in `NWS_OBS_STATIONS`),
+  with Iowa Environmental Mesonet as backup. Mesonet layer (Maryland RWIS road-weather + RAWS/DCP sites): IEM only.
+  No keys needed.
 
 ## Kiosk URL
     https://<you>.github.io/<repo>/?tt=TOMTOM_KEY&carto=CARTO_KEY&marc=https://<worker>.workers.dev
@@ -30,6 +36,8 @@ Tablet-sized preview: DevTools > device toolbar, e.g. 1280x800.
 Options: `&view=regional`, `&mode=dad`. Keys are saved in the tablet's browser storage after the first load.
 
 ## MARC
+- Live train positions come from the vehicle-positions feed (`feed=vp`). If you deployed the Cloudflare Worker before
+  this was added, paste the updated `tools/marc-proxy.js` into it and deploy again.
 - The page's Content-Security-Policy only allows a MARC proxy on `*.workers.dev` or localhost. If you put the Worker on a custom domain, add it to `connect-src` in the `<meta http-equiv="Content-Security-Policy">` tag.
 - Watched lines: `MARC_WATCH_LINES` (default Brunswick). The banner shows active MTA alerts for those lines, plus trains
   leaving within `MARC_LOOKAHEAD_MIN` that are at least `MARC_DELAY_MIN` late or canceled.
