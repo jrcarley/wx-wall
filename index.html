@@ -160,16 +160,17 @@ const CONFIG = {
   // Keys can also be passed in the kiosk URL: ?tt=KEY&carto=KEY (kept out of the repo)
   TOMTOM_KEY: '',
   CARTO_KEY: '',                          // free basemap key: carto.com/basemaps/apikey (or ?carto=KEY)
-  // airport stations (ASOS/AWOS) from the NWS API, one request each; IEM is the backup.
-  // A station that doesn't exist or isn't reporting is simply skipped.
-  NWS_OBS_STATIONS: ['KDCA', 'KIAD', 'KBWI', 'KGAI', 'KFDK', 'KHGR', 'KCGS', 'KADW', 'KFME', 'KDMW', 'KMTN', 'KDMH', 'KAPG',
-    'KW29', 'KESN', 'KSBY', 'KOXB', 'KNHK', 'K2W6', 'KCBE', 'KMRB', 'KJYO', 'KHEF', 'KNYG', 'KRMN', 'KEZF', 'KOKV',
-    'KCHO', 'KSHD', 'KRIC', 'KPHF', 'KORF', 'KEKN', 'KILG', 'KDOV', 'KGED', 'KPHL', 'KACY', 'KMDT', 'KTHV', 'KLNS'],
+  // airport stations (ASOS/AWOS) from the NWS API. The station list for these states is fetched once a day;
+  // observations are fetched only for stations that will actually be drawn at the current zoom. IEM is the backup.
+  NWS_OBS_STATES: ['MD', 'VA', 'DC', 'PA', 'DE', 'WV', 'NJ'],
+  OBS_TTL_MIN: 10,                        // re-fetch a station's observation after this long (METARs are ~hourly)
+  NWS_OBS_FALLBACK: ['KDCA', 'KIAD', 'KBWI', 'KGAI', 'KFDK', 'KHGR', 'KCGS', 'KADW', 'KMRB', 'KJYO', 'KHEF', 'KRIC',
+    'KCHO', 'KORF', 'KSBY', 'KILG', 'KPHL', 'KMDT', 'KACY', 'KEKN'],   // used only if the station list can't load
   // keyless mesonet: Maryland road-weather (RWIS) + RAWS/DCP sites via IEM (VA_RWIS has no current data)
   IEM_MESO_NETWORKS: ['MD_RWIS', 'MD_DCP'],
   IEM_NETWORKS: ['MD_ASOS', 'VA_ASOS', 'DC_ASOS', 'PA_ASOS', 'DE_ASOS', 'WV_ASOS', 'NJ_ASOS'],
   OBS_MAX_AGE_MIN: 90,
-  REFRESH_MIN: 5,
+  REFRESH_MIN: 5,                         // radar + obs refresh (obs only re-fetch stations older than OBS_TTL_MIN)
   FORECAST_REFRESH_MIN: 30,               // NWS forecast (api.weather.gov), 3 days in the side panel
   TRAFFIC_REFRESH_MIN: 10,               // TomTom free tier is 200K tiles/month; 10 min keeps a 24/7 wall under it
   IDLE_RETURN_MIN: 3,                     // snap back to local view after this long untouched
@@ -322,11 +323,11 @@ function replaceSet(name, next) {
 }
 // NWS GeoServer WMS loop. Scan times come from the layer's GetCapabilities; if that can't be read
 // (network/CORS) we show the latest scan only. If it can be read but the layer isn't listed, throw.
-async function loadWmsLoop(name, ws, lyr, frames, spanMin, attribution) {
+async function loadWmsLoop(name, ws, lyr, frames, spanMin, attribution, nativeZoom) {
   const base = CONFIG.NWS_WMS;
   const mk = ts => ({ ts, layer: L.tileLayer.wms(`${base}/${ws}/ows`, Object.assign({
       layers: lyr, styles: '', format: 'image/png', transparent: true, version: '1.3.0', tileSize: 512,
-      pane: 'radar', opacity: 0, maxZoom: 18, attribution
+      pane: 'radar', opacity: 0, maxZoom: 18, maxNativeZoom: nativeZoom, attribution   // past this, enlarge instead of asking NWS
     }, ts ? { time: ts } : {})).on('tileload', () => nwsHealth.ok++).on('tileerror', () => nwsHealth.err++) });
   let times = null;
   try {
@@ -351,9 +352,9 @@ async function loadWmsLoop(name, ws, lyr, frames, spanMin, attribution) {
   replaceSet(name, list.length ? list.map(t => keep.get(t) || mk(t)) : [keep.get(null) || mk(null)]);
 }
 const siteWs = () => 'k' + CONFIG.SITE_RADAR.SITE.toLowerCase();
-const loadNwsLocal = () => loadWmsLoop('nwsLocal', siteWs(), `${siteWs()}_sr_bref`, 10, CONFIG.SITE_RADAR.LOOP_MIN, `Radar: NWS ${CONFIG.SITE_RADAR.SITE}`);
-const loadNwsMosaic = () => loadWmsLoop('nws', 'conus', 'conus_bref_qcd', 10, 50, 'Radar: NWS MRMS');
-const loadVelScans = () => loadWmsLoop('vel', siteWs(), `${siteWs()}_sr_bvel`, 6, 30, `Velocity: NWS ${CONFIG.SITE_RADAR.SITE}`);
+const loadNwsLocal = () => loadWmsLoop('nwsLocal', siteWs(), `${siteWs()}_sr_bref`, 10, CONFIG.SITE_RADAR.LOOP_MIN, `Radar: NWS ${CONFIG.SITE_RADAR.SITE}`, 10);
+const loadNwsMosaic = () => loadWmsLoop('nws', 'conus', 'conus_bref_qcd', 10, 50, 'Radar: NWS MRMS', 8);   // 1 km data: z8 at 512 px tiles is ~300 m/px already
+const loadVelScans = () => loadWmsLoop('vel', siteWs(), `${siteWs()}_sr_bvel`, 6, 30, `Velocity: NWS ${CONFIG.SITE_RADAR.SITE}`, 10);
 async function loadIemSite() {
   const { SITE, PRODUCT, LOOP_MIN } = CONFIG.SITE_RADAR;
   const iso = d => d.toISOString().slice(0, 16) + 'Z';
@@ -459,23 +460,95 @@ function parseNwsObs(id, f) {
   return { src: 'asos', id, name: typeof p.stationName === 'string' && p.stationName ? p.stationName : id, lat, lon,
     t, td: toF(p.dewpoint), dir, kt: toKt(p.windSpeed), gust: toKt(p.windGust), sky, wx, time: p.timestamp };
 }
+// station index: every NWS airport station (K + 3 chars) in NWS_OBS_STATES, cached for a day
+let stationIndex = null, stationIndexAt = 0;
+async function loadStationIndex() {
+  if (stationIndex && Date.now() - stationIndexAt < 864e5) return stationIndex;
+  try {
+    const c = JSON.parse(store('wx_stations') || 'null');
+    if (c && Array.isArray(c.list) && c.list.length && Date.now() - c.at < 864e5 && String(c.states) === String(CONFIG.NWS_OBS_STATES)) {
+      stationIndex = c.list; stationIndexAt = c.at; return stationIndex;
+    }
+  } catch (e) {}
+  const seen = new Map();
+  for (const st of CONFIG.NWS_OBS_STATES) {
+    let url = `${NWS}/stations?state=${encodeURIComponent(st)}&limit=500`;
+    for (let page = 0; url && page < 4; page++) {
+      const j = await getJSON(url);
+      const feats = j && Array.isArray(j.features) ? j.features : [];
+      for (const f of feats) {
+        const p = f && f.properties, g = f && f.geometry;
+        const id = p && p.stationIdentifier;
+        if (typeof id !== 'string' || !/^K[A-Z0-9]{3}$/.test(id) || !g || !Array.isArray(g.coordinates)) continue;
+        const lon = num(g.coordinates[0]), lat = num(g.coordinates[1]);
+        if (lat == null || lon == null) continue;
+        seen.set(id, { id, name: typeof p.name === 'string' ? p.name : id, lat, lon });
+      }
+      const next = j && j.pagination && j.pagination.next;
+      url = (typeof next === 'string' && next.startsWith(NWS + '/') && feats.length) ? next : null;
+    }
+  }
+  if (seen.size < 5) throw new Error('station list empty');
+  stationIndex = [...seen.values()]; stationIndexAt = Date.now();
+  store('wx_stations', JSON.stringify({ at: stationIndexAt, states: String(CONFIG.NWS_OBS_STATES), list: stationIndex }));
+  return stationIndex;
+}
+// which indexed stations will be drawn right now: same pixel spacing as the map, plus the 3 nearest home
+function stationsToShow(index) {
+  const b = map.getBounds().pad(0.15), gap = state.mode === 'dad' ? 84 : 80, taken = [], ids = new Set();
+  [...index].sort((a, c) => dist(CONFIG.HOME, a) - dist(CONFIG.HOME, c)).slice(0, 3).forEach(s => ids.add(s.id));
+  for (const s of index) {
+    if (!b.contains([s.lat, s.lon])) continue;
+    const pt = map.latLngToContainerPoint([s.lat, s.lon]);
+    if (taken.some(q => Math.hypot(q.x - pt.x, q.y - pt.y) < gap)) continue;
+    taken.push(pt); ids.add(s.id);
+  }
+  return [...ids];
+}
+const obsCache = new Map();    // id -> { at, ob }   (ob null = station not reporting)
+let obsBusy = false;
 async function loadNwsObs() {
-  const res = await pool(CONFIG.NWS_OBS_STATIONS, 6,
-    id => getJSON(`${NWS}/stations/${encodeURIComponent(id)}/observations/latest`).then(f => parseNwsObs(id, f)));
-  const out = res.filter(Boolean);
-  if (out.length < Math.min(5, CONFIG.NWS_OBS_STATIONS.length)) throw new Error(`NWS obs: only ${out.length} stations`);
+  let ids; const names = new Map();
+  try {
+    const index = await loadStationIndex();
+    index.forEach(s => names.set(s.id, s.name));
+    ids = stationsToShow(index);
+  } catch (e) { ids = CONFIG.NWS_OBS_FALLBACK; }
+  const ttl = CONFIG.OBS_TTL_MIN * 60000;
+  const need = ids.filter(id => { const c = obsCache.get(id); return !c || Date.now() - c.at > ttl; }).slice(0, 120);
+  let answered = 0;
+  const got = await pool(need, 6, id => getJSON(`${NWS}/stations/${encodeURIComponent(id)}/observations/latest`)
+    .then(f => { answered++; return parseNwsObs(id, f); }));
+  need.forEach((id, k) => obsCache.set(id, { at: Date.now(), ob: got[k] || null }));
+  const out = [...obsCache.values()].map(c => c.ob)
+    .filter(o => o && Date.now() - Date.parse(o.time) <= CONFIG.OBS_MAX_AGE_MIN * 60000)
+    .map(o => (o.name === o.id && names.has(o.id)) ? { ...o, name: names.get(o.id) } : o);
+  if (need.length >= 5 && answered === 0) throw new Error('NWS obs not answering');
+  if (!out.length) throw new Error('no NWS observations');
   return out;
 }
 async function loadAsos() {
   let out = [];
+  obsBusy = true;
   try { out = await loadNwsObs(); state.errors['NWS obs (using IEM backup)'] = false; }
   catch (e) {
     state.errors['NWS obs (using IEM backup)'] = true;
     out = await loadIem(CONFIG.IEM_NETWORKS, 'asos');     // backup
-  }
+  } finally { obsBusy = false; }
   if (!out.length) throw new Error('no airport observations');
   state.asos = out; state.asosAt = Date.now();
 }
+// panning/zooming reveals new stations: fetch just those once the map settles
+let obsMoveTimer = null;
+map.on('moveend', () => {
+  clearTimeout(obsMoveTimer);
+  obsMoveTimer = setTimeout(async () => {
+    if (obsBusy || state.errors['NWS obs (using IEM backup)']) return;
+    obsBusy = true;
+    try { state.asos = await loadNwsObs(); state.asosAt = Date.now(); render(); updatePanel(); updateStatus(); } catch (e) {}
+    obsBusy = false;
+  }, 900);
+});
 async function loadIemMeso() {
   // many RWIS rows carry no air temperature (pavement-only sensors): keep the ones that do
   const out = (await loadIem(CONFIG.IEM_MESO_NETWORKS, 'meso')).filter(s => s.t != null && s.t > -60 && s.t < 130);

@@ -26,8 +26,8 @@ Tablet-sized preview: DevTools > device toolbar, e.g. 1280x800.
 - Backup (Iowa Environmental Mesonet): only fetched while NWS fails; the status line says "using IEM backup".
 
 ## Observations
-- Airport stations (ASOS/AWOS): NWS API (`api.weather.gov`, latest observation per station; list in `NWS_OBS_STATIONS`),
-  with Iowa Environmental Mesonet as backup. Mesonet layer (Maryland RWIS road-weather + RAWS/DCP sites): IEM only.
+- Airport stations (ASOS/AWOS): NWS API (`api.weather.gov`). Every airport station in `NWS_OBS_STATES` is listed once a day;
+  observations are fetched only for the stations drawn at the current zoom. Iowa Environmental Mesonet is the backup. Mesonet layer (Maryland RWIS road-weather + RAWS/DCP sites): IEM only.
   No keys needed.
 
 ## Kiosk URL
