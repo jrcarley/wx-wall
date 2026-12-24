@@ -75,6 +75,24 @@ button:focus-visible{outline:3px solid #fff}
 .trainpin .n{position:absolute;left:50%;top:33px;transform:translateX(-50%);background:var(--c);color:#111;font:900 12px/1.3 Nunito,sans-serif;padding:0 6px;border-radius:7px;white-space:nowrap;box-shadow:0 0 0 1.5px #1b1f2e}
 .trainpin.kid{transform:scale(1.35);transform-origin:50% 75%}
 .homepin{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 0 0 4px rgba(255,213,79,.35)}
+#wxb{align-self:stretch;display:none;flex-direction:column;gap:6px}
+#wxb.show{display:flex}
+#wxb button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-radius:16px;padding:10px 16px;min-height:52px;font-weight:900;font-size:20px;box-shadow:0 4px 16px rgba(0,0,0,.5);background:var(--ac);color:var(--at)}
+#wxb button small{margin-left:auto;font-size:14px;font-weight:800;opacity:.85;white-space:nowrap}
+#wxb svg{flex:none}
+#modal{position:fixed;inset:0;z-index:3000;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;padding:24px}
+#modal.show{display:flex}
+#modal .box{background:#16213a;border-radius:20px;max-width:760px;width:100%;max-height:100%;display:flex;flex-direction:column;box-shadow:0 10px 40px rgba(0,0,0,.6)}
+#modal header{display:flex;align-items:center;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line)}
+#modal header h2{margin:0;font-size:22px;flex:1}
+#modal .body{overflow:auto;padding:16px 18px;font-size:16px;line-height:1.45}
+#modal .al{border-left:6px solid var(--ac);padding:4px 0 4px 12px;margin-bottom:18px}
+#modal .al h3{margin:0 0 4px;font-size:19px}
+#modal .al .meta{color:var(--dim);font-size:14px;margin-bottom:8px}
+#modal pre{white-space:pre-wrap;font:15px/1.45 ui-monospace,Menlo,monospace;margin:0}
+#modal .txt{white-space:pre-wrap}
+#hwo{display:none;border:0;margin-top:-6px;background:rgba(255,255,255,.06);border-radius:12px;padding:8px 12px;text-align:left;font-size:15px;min-height:44px}
+#hwo.show{display:block}
 #banner{align-self:stretch;display:none;align-items:center;gap:12px;background:#c62828;color:#fff;border-radius:16px;padding:10px 16px;font-weight:900;font-size:20px;box-shadow:0 4px 16px rgba(0,0,0,.5);overflow:hidden;cursor:pointer}
 #banner.show{display:flex}
 #banner .tag{flex:none;background:#fff;color:#c62828;border-radius:10px;padding:2px 10px;font-size:16px}
@@ -114,6 +132,7 @@ button:focus-visible{outline:3px solid #fff}
   <div id="clock">--:--</div>
 </div>
 
+<div id="wxb" role="alert"></div>
 <div id="banner" role="alert"><span class="tag">MARC</span><div class="msg"><span></span></div></div>
 <div id="frame"></div>
 </div>
@@ -134,6 +153,7 @@ button:focus-visible{outline:3px solid #fff}
     <div class="lbl">Forecast · National Weather Service</div>
     <div id="fcRows"><div class="lbl">Loading…</div></div>
   </div>
+  <button id="hwo" type="button"></button>
   <div id="word"><div class="lbl">Weather word of the day</div><h3></h3><p></p></div>
   <div id="legend">
     <div class="lbl" id="legLbl">Radar colors</div>
@@ -147,6 +167,8 @@ button:focus-visible{outline:3px solid #fff}
   <h4><span id="trainsTitle">MARC</span><small id="trainsNote"></small></h4>
   <div class="cols" id="trainsCols"></div>
 </div>
+
+<div id="modal" role="dialog" aria-modal="true"><div class="box"><header><h2 id="mTitle"></h2><button id="mClose" type="button">Close</button></header><div class="body" id="mBody"></div></div></div>
 
 <script src="vendor/leaflet-1.9.4.js"></script>
 <script src="vendor/protobuf-7.6.6.min.js"></script>
@@ -171,6 +193,7 @@ const CONFIG = {
   IEM_NETWORKS: ['MD_ASOS', 'VA_ASOS', 'DC_ASOS', 'PA_ASOS', 'DE_ASOS', 'WV_ASOS', 'NJ_ASOS'],
   OBS_MAX_AGE_MIN: 90,
   REFRESH_MIN: 5,                         // radar + obs refresh (obs only re-fetch stations older than OBS_TTL_MIN)
+  ALERTS_REFRESH_MIN: 2,                  // NWS watches/warnings/advisories (banner + map polygons)
   FORECAST_REFRESH_MIN: 30,               // NWS forecast (api.weather.gov), 3 days in the side panel
   TRAFFIC_REFRESH_MIN: 10,               // TomTom free tier is 200K tiles/month; 10 min keeps a 24/7 wall under it
   IDLE_RETURN_MIN: 3,                     // snap back to local view after this long untouched
@@ -778,7 +801,7 @@ map.on('moveend zoomend', render);
 let idle;
 function poke() {
   clearTimeout(idle);
-  idle = setTimeout(() => { map.closePopup(); if (state.view !== 'local' || map.getZoom() !== CONFIG.LOCAL_ZOOM || map.getCenter().distanceTo([CONFIG.HOME.lat, CONFIG.HOME.lon]) > 500) setView('local'); }, CONFIG.IDLE_RETURN_MIN * 60000);
+  idle = setTimeout(() => { map.closePopup(); $('modal').classList.remove('show'); if (state.view !== 'local' || map.getZoom() !== CONFIG.LOCAL_ZOOM || map.getCenter().distanceTo([CONFIG.HOME.lat, CONFIG.HOME.lon]) > 500) setView('local'); }, CONFIG.IDLE_RETURN_MIN * 60000);
 }
 ['pointerdown', 'wheel', 'keydown'].forEach(e => addEventListener(e, poke, { passive: true }));
 
@@ -821,6 +844,8 @@ async function loadForecast() {
     const u = pt && pt.properties && pt.properties.forecast;
     if (typeof u !== 'string' || !u.startsWith(NWS + '/')) throw new Error('no forecast URL');
     fcUrl = u; fcUrlAt = Date.now();
+    const cwa = pt.properties.cwa || pt.properties.gridId;
+    if (typeof cwa === 'string' && /^[A-Z]{3}$/.test(cwa)) wxOffice = cwa;
   }
   const fc = await getJSON(fcUrl);
   const days = forecastDays(fc && fc.properties && fc.properties.periods);
@@ -834,6 +859,118 @@ async function refreshForecast() {
   catch (e) { state.errors['NWS forecast'] = true; fcUrl = fcUrl && Date.now() - fcUrlAt < 3600e3 ? fcUrl : ''; }
   updateStatus();
 }
+
+/* ---------- NWS alerts (watches/warnings/advisories) + Hazardous Weather Outlook ---------- */
+let wxOffice = 'LWX';
+// NWS hazard map colors for common events; others fall back by severity
+const HAZ = {
+  'Tornado Warning': '#FF0000', 'Severe Thunderstorm Warning': '#FFA500', 'Flash Flood Warning': '#8B0000',
+  'Flood Warning': '#00FF00', 'Flood Advisory': '#00FF7F', 'Flash Flood Watch': '#2E8B57', 'Flood Watch': '#2E8B57',
+  'Tornado Watch': '#FFFF00', 'Severe Thunderstorm Watch': '#DB7093', 'Special Weather Statement': '#FFE4B5',
+  'Winter Storm Warning': '#FF69B4', 'Winter Storm Watch': '#4682B4', 'Blizzard Warning': '#FF4500',
+  'Ice Storm Warning': '#8B008B', 'Winter Weather Advisory': '#7B68EE', 'Wind Chill Warning': '#B0C4DE',
+  'Wind Chill Advisory': '#AFEEEE', 'Cold Weather Advisory': '#AFEEEE', 'Extreme Cold Warning': '#0000FF',
+  'High Wind Warning': '#DAA520', 'High Wind Watch': '#B8860B', 'Wind Advisory': '#D2B48C',
+  'Heat Advisory': '#FF7F50', 'Excessive Heat Warning': '#C71585', 'Extreme Heat Warning': '#C71585',
+  'Dense Fog Advisory': '#708090', 'Freeze Warning': '#483D8B', 'Freeze Watch': '#00FFFF', 'Frost Advisory': '#6495ED',
+  'Red Flag Warning': '#FF1493', 'Coastal Flood Warning': '#228B22', 'Coastal Flood Advisory': '#7CFC00',
+  'Air Quality Alert': '#808080'
+};
+const SEV = { Extreme: 4, Severe: 3, Moderate: 2, Minor: 1 };
+const hazColor = a => HAZ[a.event] || ({ Extreme: '#c62828', Severe: '#ef6c00', Moderate: '#f9a825' }[a.severity] || '#546e7a');
+const inkOn = hex => { const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#111' : '#fff'; };
+const WARN_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 1 21h22L12 2Zm0 6 1 7h-2l1-7Zm0 9.2a1.3 1.3 0 1 1 0 2.6 1.3 1.3 0 0 1 0-2.6Z"/></svg>';
+const untilTxt = iso => { const d = new Date(iso); if (isNaN(d)) return '';
+  const same = d.toDateString() === new Date().toDateString();
+  return 'until ' + d.toLocaleString([], same ? { hour: 'numeric', minute: '2-digit' } : { weekday: 'short', hour: 'numeric', minute: '2-digit' }); };
+function parseAlerts(j) {
+  const now = Date.now(), out = [];
+  for (const f of (j && Array.isArray(j.features) ? j.features : [])) {
+    const p = f && f.properties; if (!p || typeof p.event !== 'string') continue;
+    if (p.status && p.status !== 'Actual') continue;                        // skip tests/exercises
+    if (p.messageType === 'Cancel') continue;
+    const end = Date.parse(p.ends || p.expires || ''); if (end && end < now) continue;
+    out.push({ id: String(p.id || f.id || p.event + p.sent), event: p.event, severity: p.severity || '', headline: p.headline || '',
+      description: p.description || '', instruction: p.instruction || '', area: p.areaDesc || '', sender: p.senderName || '',
+      ends: p.ends || p.expires || '', geometry: f.geometry && /Polygon/.test(f.geometry.type || '') ? f.geometry : null });
+  }
+  return out.sort((a, b) => (SEV[b.severity] || 0) - (SEV[a.severity] || 0));
+}
+let homeAlerts = [], hwo = null;
+const alertLayer = L.layerGroup().addTo(map);
+function openModal(title, nodes) {
+  $('mTitle').textContent = title; const b = $('mBody'); b.replaceChildren(...nodes); b.scrollTop = 0;
+  $('modal').classList.add('show');
+}
+$('mClose').onclick = () => $('modal').classList.remove('show');
+$('modal').onclick = e => { if (e.target.id === 'modal') $('modal').classList.remove('show'); };
+function alertNode(a) {
+  const d = document.createElement('div'); d.className = 'al'; d.style.setProperty('--ac', hazColor(a));
+  const h = document.createElement('h3'); h.textContent = a.event;
+  const m = document.createElement('div'); m.className = 'meta'; m.textContent = [untilTxt(a.ends), a.sender, a.area].filter(Boolean).join(' · ');
+  const t = document.createElement('div'); t.className = 'txt'; t.textContent = [a.headline, a.description, a.instruction].filter(Boolean).join('\n\n');
+  d.append(h, m, t); return d;
+}
+function renderAlerts() {
+  const box = $('wxb'); box.replaceChildren();
+  const groups = new Map();                     // one banner line per event type
+  for (const a of homeAlerts) if (!groups.has(a.event)) groups.set(a.event, a);
+  for (const a of [...groups.values()].slice(0, 3)) {
+    const c = hazColor(a), btn = document.createElement('button'); btn.type = 'button';
+    btn.style.setProperty('--ac', c); btn.style.setProperty('--at', inkOn(c));
+    btn.innerHTML = WARN_SVG; const label = document.createElement('span'); label.textContent = a.event;
+    const until = document.createElement('small'); until.textContent = untilTxt(a.ends);
+    btn.append(label, until);
+    btn.onclick = () => openModal('NWS alerts for home', homeAlerts.map(alertNode));
+    box.append(btn);
+  }
+  box.classList.toggle('show', groups.size > 0);
+}
+function renderAlertPolygons(list) {
+  alertLayer.clearLayers();
+  for (const a of list) {
+    if (!a.geometry) continue;
+    const c = hazColor(a);
+    try {
+      L.geoJSON(a.geometry, { pane: 'overlayPane', style: { color: c, weight: 3, opacity: .95, fillColor: c, fillOpacity: .12 } })
+        .on('click', () => openModal(a.event, [alertNode(a)])).addTo(alertLayer);
+    } catch (e) {}
+  }
+}
+async function refreshAlerts() {
+  const { lat, lon } = CONFIG.HOME;
+  try {
+    homeAlerts = parseAlerts(await getJSON(`${NWS}/alerts/active?point=${lat.toFixed(4)},${lon.toFixed(4)}`));
+    state.errors['NWS alerts'] = false;
+  } catch (e) { state.errors['NWS alerts'] = true; }
+  renderAlerts();
+  // polygons (storm-based warnings) across the region
+  const res = await Promise.allSettled(CONFIG.NWS_OBS_STATES.map(st => getJSON(`${NWS}/alerts/active?area=${encodeURIComponent(st)}`)));
+  const seen = new Map();
+  for (const r of res) if (r.status === 'fulfilled') for (const a of parseAlerts(r.value)) seen.set(a.id, a);
+  for (const a of homeAlerts) seen.set(a.id, a);
+  renderAlertPolygons([...seen.values()]);
+  updateStatus();
+}
+async function refreshHwo() {
+  try {
+    const list = await getJSON(`${NWS}/products/types/HWO/locations/${wxOffice}`);
+    const first = list && Array.isArray(list['@graph']) ? list['@graph'][0] : null;
+    const url = first && (first['@id'] || (first.id && `${NWS}/products/${first.id}`));
+    if (typeof url !== 'string' || !url.startsWith(NWS + '/')) throw new Error('no HWO');
+    const prod = await getJSON(url);
+    const text = prod && typeof prod.productText === 'string' ? prod.productText : '';
+    if (!text) throw new Error('empty HWO');
+    hwo = { text, issued: prod.issuanceTime || first.issuanceTime || '' };
+    const d = new Date(hwo.issued);
+    $('hwo').textContent = `Hazardous Weather Outlook · ${isNaN(d) ? '' : d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} ›`;
+    $('hwo').classList.add('show');
+    state.errors['NWS outlook'] = false;
+  } catch (e) { state.errors['NWS outlook'] = true; }
+}
+$('hwo').onclick = () => { if (!hwo) return; const pre = document.createElement('pre'); pre.textContent = hwo.text;
+  openModal(`Hazardous Weather Outlook · NWS ${wxOffice}`, [pre]); };
 
 function refreshAll() { refreshRadar(); refreshObs(); updateWord(); }
 
@@ -1087,8 +1224,10 @@ async function refreshMarc() {
 syncButtons(); setRadar(); refreshRadar(); setTraffic(); tick(); updateWord();
 if (state.view === 'regional') map.setView(CONFIG.REGIONAL.center, CONFIG.REGIONAL.zoom);
 refreshObs();
-refreshForecast();
-setInterval(refreshForecast, CONFIG.FORECAST_REFRESH_MIN * 60000);
+refreshForecast().then(refreshHwo);
+setInterval(() => refreshForecast().then(refreshHwo), CONFIG.FORECAST_REFRESH_MIN * 60000);
+refreshAlerts();
+setInterval(refreshAlerts, CONFIG.ALERTS_REFRESH_MIN * 60000);
 refreshMarc();
 setInterval(refreshMarc, CONFIG.MARC_REFRESH_SEC * 1000);
 setInterval(() => { if (marc.sched) renderTrains(); }, 30000);
